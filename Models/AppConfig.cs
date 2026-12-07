@@ -63,6 +63,9 @@ namespace WireFox.Models
         [JsonPropertyName("debug_logging")]
         public bool DebugLogging { get; set; } = false;
 
+        [JsonPropertyName("detect_captive_portals")]
+        public bool DetectCaptivePortals { get; set; } = true;
+
         public TunnelProfile GetProfile(string? tunnelName)
         {
             string key = string.IsNullOrWhiteSpace(tunnelName)
@@ -75,12 +78,14 @@ namespace WireFox.Models
             }
 
             // Create new profile with smart defaults (or migrate from legacy top-level values)
+            bool isPrimary = string.Equals(key, WireGuardInterface, StringComparison.OrdinalIgnoreCase);
             var profile = new TunnelProfile
             {
-                WireGuardConfigPath = string.Equals(key, WireGuardInterface, StringComparison.OrdinalIgnoreCase) ? WireGuardConfigPath : null,
-                SplitTunnelAllowedIPs = string.Equals(key, WireGuardInterface, StringComparison.OrdinalIgnoreCase) ? (SplitTunnelAllowedIPs ?? "") : "",
-                FullTunnelAllowedIPs = string.Equals(key, WireGuardInterface, StringComparison.OrdinalIgnoreCase) ? (FullTunnelAllowedIPs ?? "0.0.0.0/0, ::/0") : "0.0.0.0/0, ::/0",
-                HandshakeTimeoutSeconds = string.Equals(key, WireGuardInterface, StringComparison.OrdinalIgnoreCase) && HandshakeTimeoutSeconds > 0 ? HandshakeTimeoutSeconds : 180
+                WireGuardConfigPath = isPrimary ? WireGuardConfigPath : null,
+                SplitTunnelAllowedIPs = isPrimary ? (SplitTunnelAllowedIPs ?? "") : "",
+                FullTunnelAllowedIPs = isPrimary ? (FullTunnelAllowedIPs ?? "0.0.0.0/0, ::/0") : "0.0.0.0/0, ::/0",
+                HandshakeTimeoutSeconds = isPrimary && HandshakeTimeoutSeconds > 0 ? HandshakeTimeoutSeconds : 180,
+                ActionOnFailure = string.IsNullOrWhiteSpace(ActionOnFailure) ? "restart" : ActionOnFailure
             };
 
             Tunnels[key] = profile;
@@ -99,6 +104,10 @@ namespace WireFox.Models
                 SplitTunnelAllowedIPs = profile.SplitTunnelAllowedIPs;
                 FullTunnelAllowedIPs = profile.FullTunnelAllowedIPs;
                 HandshakeTimeoutSeconds = profile.HandshakeTimeoutSeconds;
+                if (!string.IsNullOrWhiteSpace(profile.ActionOnFailure))
+                {
+                    ActionOnFailure = profile.ActionOnFailure;
+                }
             }
         }
     }

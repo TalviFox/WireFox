@@ -15,9 +15,9 @@
     <Authors>FoxDen Software</Authors>
     <Description>Automated roaming and trusted network watchdog for WireGuard on Windows</Description>
     <Copyright>Copyright (c) 2026 FoxDen Software</Copyright>
-    <Version>1.0.10</Version>
-    <FileVersion>1.0.10</FileVersion>
-    <AssemblyVersion>1.0.10</AssemblyVersion>
+    <Version>1.1.0</Version>
+    <FileVersion>1.1.0</FileVersion>
+    <AssemblyVersion>1.1.0</AssemblyVersion>
     <IncludeNativeLibrariesForSelfExtract>true</IncludeNativeLibrariesForSelfExtract>
     <IncludeAllContentForSelfExtract>true</IncludeAllContentForSelfExtract>
     <EnableCompressionInSingleFile>true</EnableCompressionInSingleFile>
@@ -52,10 +52,33 @@
   </ItemGroup>
 
   <ItemGroup>
+    <InternalsVisibleTo Include="WireFox.Tests" />
+  </ItemGroup>
+
+  <ItemGroup>
     <Compile Remove="1.0.5-Reference\**" />
     <None Remove="1.0.5-Reference\**" />
+    <Compile Remove="WireFox.Tests\**" />
+    <None Remove="WireFox.Tests\**" />
   </ItemGroup>
 </Project>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
 
 
 

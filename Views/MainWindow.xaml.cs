@@ -105,6 +105,7 @@ namespace WireFox.Views
             WatchdogService.Instance.SessionTimeRemainingUpdated += OnSessionTimeRemainingUpdated;
             NetworkMonitorService.Instance.NetworkSettled += OnNetworkSettled;
             ConfigManager.Instance.ConfigChanged += OnConfigChanged;
+            WfpKillSwitchService.Instance.KillSwitchStateChanged += OnKillSwitchStateChanged;
 
             // Initial visual update
             UpdateTrayVisuals();
@@ -127,6 +128,7 @@ namespace WireFox.Views
         }
         private void OnNetworkSettled(NetworkState state) => Dispatcher.InvokeAsync(UpdateTrayVisuals);
         private void OnConfigChanged(AppConfig cfg) => Dispatcher.InvokeAsync(UpdateTrayVisuals);
+        private void OnKillSwitchStateChanged(bool engaged) => Dispatcher.InvokeAsync(UpdateTrayVisuals);
 
         private void UpdateTrayVisuals()
         {
@@ -139,7 +141,12 @@ namespace WireFox.Views
                 System.Drawing.Icon targetIcon;
                 string statusSummary;
 
-                switch (status)
+                if (WfpKillSwitchService.Instance.IsEngaged)
+                {
+                    targetIcon = _redIcon ?? _defaultIcon;
+                    statusSummary = "Kill Switch Active (Blocked)";
+                }
+                else switch (status)
                 {
                     case TunnelStatus.Connected:
                         if (netState.IsEvaluated && !netState.IsConnected)
@@ -191,6 +198,12 @@ namespace WireFox.Views
                         statusSummary = "Connecting...";
                         break;
 
+                    case TunnelStatus.CaptivePortal:
+                        targetIcon = _orangeIcon ?? _defaultIcon;
+                        string portalNet = !string.IsNullOrEmpty(netState.Ssid) ? netState.Ssid : "Wi-Fi";
+                        statusSummary = $"Login Required ({portalNet})";
+                        break;
+
                     case TunnelStatus.Disconnected:
                     default:
                         if (netState.IsConnected && !netState.IsTrusted)
@@ -232,9 +245,19 @@ namespace WireFox.Views
 
                 if (_pauseTrayMenuItem != null)
                 {
-                    if (status == TunnelStatus.Paused)
+                    if (WfpKillSwitchService.Instance.IsEngaged)
+                    {
+                        _pauseTrayMenuItem.Text = "Disengage Kill Switch (Pause 15m)";
+                        _pauseTrayMenuItem.Enabled = true;
+                    }
+                    else if (status == TunnelStatus.Paused)
                     {
                         _pauseTrayMenuItem.Text = "Resume VPN (Unpause)";
+                        _pauseTrayMenuItem.Enabled = true;
+                    }
+                    else if (status == TunnelStatus.CaptivePortal)
+                    {
+                        _pauseTrayMenuItem.Text = "Connect VPN Now";
                         _pauseTrayMenuItem.Enabled = true;
                     }
                     else if (status == TunnelStatus.Connected || status == TunnelStatus.SplitTunnel)
@@ -286,7 +309,8 @@ namespace WireFox.Views
 
         private async Task OnTrayPauseToggleClicked()
         {
-            if (WatchdogService.Instance.Status == TunnelStatus.Paused)
+            if (WatchdogService.Instance.Status == TunnelStatus.Paused ||
+                WatchdogService.Instance.Status == TunnelStatus.CaptivePortal)
             {
                 await WatchdogService.Instance.RevertToFullTunnelAsync();
             }

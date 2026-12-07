@@ -108,6 +108,72 @@ namespace WireFox.Services
             }
         }
 
+        public void ShowKillSwitchEngagedPrompt(string interfaceName)
+        {
+            if (!CheckAndSetCooldown($"killswitch_engaged_{interfaceName}", TimeSpan.FromMinutes(3))) return;
+
+            try
+            {
+                new ToastContentBuilder()
+                    .AddText("Kill Switch Engaged")
+                    .AddText($"Tunnel '{interfaceName}' stalled. Outbound traffic is blocked until recovery.")
+                    .AddButton(new ToastButton()
+                        .SetContent("Disengage")
+                        .AddArgument("action", "pause")
+                        .AddArgument("param", "15")
+                        .SetBackgroundActivation())
+                    .AddButton(new ToastButton()
+                        .SetContent("Restart Tunnel")
+                        .AddArgument("action", "restart_tunnel")
+                        .AddArgument("param", "1")
+                        .SetBackgroundActivation())
+                    .Show(toast =>
+                    {
+                        toast.Tag = "killswitch_engaged";
+                        toast.Group = "wirefox";
+                    });
+
+                LoggingService.Instance.Info("NotificationService", $"ShowKillSwitchEngagedPrompt displayed for '{interfaceName}'");
+            }
+            catch (Exception ex)
+            {
+                LoggingService.Instance.Error("NotificationService", "ShowKillSwitchEngagedPrompt error", ex);
+            }
+        }
+
+        public void ShowCaptivePortalPrompt(string networkName, string portalUrl)
+        {
+            if (!CheckAndSetCooldown($"captive_portal_{networkName}", TimeSpan.FromMinutes(3))) return;
+
+            try
+            {
+                new ToastContentBuilder()
+                    .AddText("Wi-Fi Login Required")
+                    .AddText($"Captive portal detected on '{networkName}'. Sign in to Wi-Fi, and WireFox will enable VPN automatically once online.")
+                    .AddButton(new ToastButton()
+                        .SetContent("Open Login Page")
+                        .AddArgument("action", "open_captive_portal")
+                        .AddArgument("param", portalUrl)
+                        .SetBackgroundActivation())
+                    .AddButton(new ToastButton()
+                        .SetContent("Connect VPN Now")
+                        .AddArgument("action", "revert_full")
+                        .AddArgument("param", "1")
+                        .SetBackgroundActivation())
+                    .Show(toast =>
+                    {
+                        toast.Tag = "captive_portal";
+                        toast.Group = "wirefox";
+                    });
+
+                LoggingService.Instance.Info("NotificationService", $"ShowCaptivePortalPrompt displayed for '{networkName}'");
+            }
+            catch (Exception ex)
+            {
+                LoggingService.Instance.Error("NotificationService", "ShowCaptivePortalPrompt error", ex);
+            }
+        }
+
         public void ShowWatchdogBlockedPrompt(string interfaceName)
         {
             if (!CheckAndSetCooldown($"watchdog_blocked_{interfaceName}", TimeSpan.FromMinutes(3))) return;

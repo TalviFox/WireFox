@@ -5,7 +5,7 @@
 <h1 align="center">WireFox</h1>
 
 <p align="center">
-  <em>Intelligent Network Roaming &amp; Watchdog Manager for WireGuard on Windows</em><br>
+  <em>Intelligent Network Roaming &amp; Watchdog Manager for WireGuard &amp; AmneziaWG on Windows</em><br>
   <em>The WireGuard companion fox you didn't know you needed.</em><br>
   <em>Crafted with care by <a href="https://foxdensoftware.dev/">FoxDen Software</a></em>
 </p>
@@ -29,7 +29,7 @@
 
 On mobile devices, WireGuard has seamless on-demand rules: your phone automatically engages the VPN when you connect to public networks, and gracefully turns off when you're back on home Wi-Fi. On Windows, however, laptops have historically lacked intelligent roaming, leaving users with an annoying choice between manual toggling or sluggish speeds when local LAN traffic gets routed through remote tunnels.
 
-**WireFox** bridges that gap. It is a lightweight, modern background assistant and system tray daemon for Windows that automates your WireGuard tunnel based on your current network environment. It validates trusted networks using hardware ARP gateway probing (`iphlpapi.dll`) to prevent evil-twin Wi-Fi spoofing, continuously monitors UDP handshake health, and provides instant tray controls.
+**WireFox** bridges that gap. It is a lightweight, modern background assistant and system tray daemon for Windows that automates your **WireGuard** and **AmneziaWG** tunnels based on your current network environment. It validates trusted networks using hardware ARP gateway probing (`iphlpapi.dll`) to prevent evil-twin Wi-Fi spoofing, detects hotel/airport captive portals automatically, continuously monitors UDP handshake health, and provides an optional ephemeral WFP kill switch and instant tray controls.
 
 <p align="center">
   <img src="docs/assets/screenshots/WireFox Main Screen.png" alt="WireFox Dashboard" width="850" />
@@ -69,7 +69,16 @@ Prefer a portable single-file executable? Grab `WireFox.exe` directly from the [
 &nbsp;&nbsp;&nbsp;&nbsp;Identifies trusted networks not just by Wi-Fi SSID name, but by default gateway MAC address using Layer-2 `SendARP`. Protects Ethernet connections and prevents "evil twin" rogue access points from tricking your PC into disabling VPN.
 
 🐕 **Handshake & Session Watchdog**  
-&nbsp;&nbsp;&nbsp;&nbsp;Actively monitors kernel handshake freshness via the official WireGuardNT command layer. Detects silent UDP drops, firewall blocks, captive portals, and driver sleep stalls, automatically executing graceful recovery before you notice a dropped connection.
+&nbsp;&nbsp;&nbsp;&nbsp;Actively monitors kernel handshake freshness via the official WireGuardNT / AmneziaWG command layer. Detects silent UDP drops, firewall blocks, and driver sleep stalls, automatically executing graceful recovery before you notice a dropped connection.
+
+🌐 **Real Captive Portal / Splash Page Detection**  
+&nbsp;&nbsp;&nbsp;&nbsp;Detects hotel, airport, and guest Wi-Fi login splash pages (`3xx`, `511`, and inline HTML) before bringing the VPN up, pops an interactive **"Open Login Page"** toast, and automatically enables VPN protection the instant sign-in completes (`HTTP 204` verified).
+
+🔐 **Opt-In Ephemeral WFP Kill Switch**  
+&nbsp;&nbsp;&nbsp;&nbsp;Per-tunnel **"Block All Traffic (Kill Switch)"** freeze policy built on a dynamic Windows Filtering Platform session (`FWPM_SESSION_FLAG_DYNAMIC`). Blocks all non-VPN IPv4/IPv6 leaks while keeping loopback, DHCP, local gateway, VPN endpoint UDP, and tunnel LUID traffic working, and automatically vaporizes every rule in the kernel on disengage, exit, crash, or reboot.
+
+🦊 **Side-by-Side WireGuard & AmneziaWG Support**  
+&nbsp;&nbsp;&nbsp;&nbsp;Works with official **WireGuard for Windows** (`wireguard.exe` / `wg.exe`) and **AmneziaWG for Windows** (`amneziawg.exe` / `awg.exe`), including per-tunnel engine selection (`Auto-Detect`, `WireGuard`, or `AmneziaWG`) when both clients are installed side-by-side.
 
 🎨 **Dynamic 5-State Fox Shield**  
 &nbsp;&nbsp;&nbsp;&nbsp;Glanceable, high-resolution visual feedback both in your system tray and on the main dashboard:
@@ -161,4 +170,5 @@ For full license terms, see the [LICENSE](LICENSE) file or visit [PolyForm Proje
 ## 🏷️ Trademarks & Attribution
 
 * **[WireGuard®](https://www.wireguard.com)** is a registered trademark of **Jason A. Donenfeld**.
-* **WireFox** is an independent companion project developed by **FoxDen Software**. It is not affiliated with, endorsed by, or sponsored by Jason A. Donenfeld or the official WireGuard development team.
+* **[AmneziaWG](https://github.com/amnezia-vpn/amneziawg-windows-client)** is a project of **AmneziaVPN**.
+* **WireFox** is an independent companion project developed by **FoxDen Software**. It is not affiliated with, endorsed by, or sponsored by Jason A. Donenfeld, the official WireGuard development team, or AmneziaVPN.

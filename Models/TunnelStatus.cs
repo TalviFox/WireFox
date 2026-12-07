@@ -7,6 +7,7 @@ namespace WireFox.Models
         Connected,
         Paused,
         SplitTunnel,
-        Bypassed
+        Bypassed,
+        CaptivePortal
     }
 }

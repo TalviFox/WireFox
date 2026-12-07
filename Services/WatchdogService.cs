@@ -16,7 +16,21 @@ namespace WireFox.Services
         private static readonly Lazy<WatchdogService> _instance = new(() => new WatchdogService());
         public static WatchdogService Instance => _instance.Value;
 
-        private static readonly HttpClient _httpClient = new() { Timeout = TimeSpan.FromSeconds(2) };
+        internal enum ConnectivityProbeState
+        {
+            Online,
+            CaptivePortal,
+            Unreachable
+        }
+
+        private static readonly HttpClient _httpClient = new(new SocketsHttpHandler
+        {
+            AllowAutoRedirect = false,
+            PooledConnectionLifetime = TimeSpan.FromMinutes(2)
+        })
+        {
+            Timeout = TimeSpan.FromSeconds(2)
+        };
         private readonly System.Timers.Timer _periodicTimer;
         private readonly object _lock = new();
 
@@ -25,6 +39,7 @@ namespace WireFox.Services
         private DateTime? _latestHandshakeUtc;
         private DateTime? _sessionExpiresUtc;
         private DateTime? _tunnelStartedUtc;
+        private string? _captivePortalUrl;
         private bool _blockedWarningSent;
         private bool _warningSentForCurrentSession;
         private bool _isManuallyDisabled;
@@ -35,6 +50,7 @@ namespace WireFox.Services
         private int _isPeriodicRunning;
         private long _lastTxBytes = 0;
         private long _lastRxBytes = 0;
+        private bool _isGatewayOfflineLogged;
 
         public event Action<TunnelStatus>? StatusChanged;
         public event Action<DateTime?>? HandshakeUpdated;
@@ -125,6 +141,8 @@ namespace WireFox.Services
                 if (state.IsTrusted)
                 {
                     _sessionExpiresUtc = null;
+                    _captivePortalUrl = null;
+                    WfpKillSwitchService.Instance.Disengage();
 
                     // Guard: If already bypassed and no tunnel is active, avoid teardown churn
                     if (_status == TunnelStatus.Bypassed && !isRunning)
@@ -174,6 +192,7 @@ namespace WireFox.Services
                 // 4. If user manually turned OFF the tunnel, respect their choice
                 if (_isManuallyDisabled)
                 {
+                    WfpKillSwitchService.Instance.Disengage();
                     LoggingService.Instance.Info("WatchdogService", "Tunnel is manually disabled by user; skipping auto-start.");
                     SetStatus(TunnelStatus.Disconnected);
                     return;
@@ -185,6 +204,12 @@ namespace WireFox.Services
                 {
                     LoggingService.Instance.Info("WatchdogService", 
                         $"Untrusted network '{state.ConnectionType}' has no default gateway assigned yet. Deferring tunnel start until network config settles.");
+                    return;
+                }
+
+                // 5b. Pre-tunnel captive portal / splash page detection on untrusted networks
+                if (!isRunning && await TryDeferForCaptivePortalAsync(state, config))
+                {
                     return;
                 }
 
@@ -208,7 +233,15 @@ namespace WireFox.Services
                     {
                         LoggingService.Instance.Warning("WatchdogService", 
                             $"Network settled on untrusted network but running tunnel '{targetInterface}' has stale handshake. Refreshing tunnel connection...");
+                        WfpKillSwitchService.Instance.Disengage();
                         await cli.StopTunnelAsync(targetInterface);
+
+                        // Check if a captive portal (e.g. hotel/airport Wi-Fi after sleep) caused the stale handshake
+                        if (await TryDeferForCaptivePortalAsync(state, config))
+                        {
+                            return;
+                        }
+
                         _tunnelStartedUtc = DateTime.UtcNow;
                         _consecutiveFailures = 0;
                         _blockedWarningSent = false;
@@ -269,6 +302,61 @@ namespace WireFox.Services
                         }
                     }
 
+                    // 1b. If waiting on a captive portal login, poll until real internet returns
+                    if (_status == TunnelStatus.CaptivePortal)
+                    {
+                        var netState = NetworkMonitorService.Instance.CurrentState;
+                        var config = ConfigManager.Instance.Config;
+
+                        if (netState.IsTrusted)
+                        {
+                            _captivePortalUrl = null;
+                            SetStatus(TunnelStatus.Bypassed);
+                            return;
+                        }
+
+                        if (_isManuallyDisabled)
+                        {
+                            _captivePortalUrl = null;
+                            SetStatus(TunnelStatus.Disconnected);
+                            return;
+                        }
+
+                        if (!string.IsNullOrEmpty(netState.GatewayIp))
+                        {
+                            var (probeState, _) = await ProbeConnectivityAsync();
+                            if (probeState == ConnectivityProbeState.Online)
+                            {
+                                LoggingService.Instance.Success("WatchdogService",
+                                    "Captive portal cleared (HTTP 204 verified). Automatically enabling VPN protection...");
+                                _captivePortalUrl = null;
+
+                                string targetInterface = GetEffectiveInterfaceName(config);
+                                var profile = config.GetProfile(targetInterface);
+                                SetStatus(TunnelStatus.Connecting);
+                                _tunnelStartedUtc = DateTime.UtcNow;
+                                _consecutiveFailures = 0;
+                                _blockedWarningSent = false;
+
+                                bool started = await WireGuardCliService.Instance.StartTunnelAsync(targetInterface, profile.WireGuardConfigPath);
+                                if (started)
+                                {
+                                    NotificationService.Instance.ShowNotification("Wi-Fi Login Complete",
+                                        $"WireGuard tunnel '{targetInterface}' is now active.");
+                                }
+                                else
+                                {
+                                    LoggingService.Instance.Warning("WatchdogService", $"Automatic post-portal tunnel start failed for '{targetInterface}'");
+                                }
+
+                                await RefreshStatusCoreAsync();
+                                return;
+                            }
+                        }
+
+                        return;
+                    }
+
                     // 2. Check Handshake & Tunnel State
                     await RefreshStatusCoreAsync();
                     await CheckHandshakeWatchdogCoreAsync();
@@ -323,7 +411,7 @@ namespace WireFox.Services
 
             if (!isRunning)
             {
-                if (_status != TunnelStatus.Paused)
+                if (_status != TunnelStatus.Paused && _status != TunnelStatus.CaptivePortal)
                 {
                     SetStatus(TunnelStatus.Disconnected);
                 }
@@ -373,28 +461,128 @@ namespace WireFox.Services
             return !string.IsNullOrWhiteSpace(config.WireGuardInterface) ? config.WireGuardInterface : "wg0";
         }
 
-        private async Task<bool> CheckInternetHealthAsync()
+        private async Task<bool> TryDeferForCaptivePortalAsync(NetworkState state, AppConfig config)
         {
+            if (!config.DetectCaptivePortals || state.IsTrusted || string.IsNullOrEmpty(state.GatewayIp))
+            {
+                return false;
+            }
+
+            var (probeState, portalUrl) = await ProbeConnectivityAsync();
+            if (probeState == ConnectivityProbeState.CaptivePortal)
+            {
+                string netName = !string.IsNullOrWhiteSpace(state.Ssid) ? state.Ssid : state.ConnectionType;
+                _captivePortalUrl = portalUrl ?? "http://neverssl.com";
+                _consecutiveFailures = 0;
+                LoggingService.Instance.Warning("WatchdogService",
+                    $"Captive portal detected on '{netName}' (Portal URL: {_captivePortalUrl}). Deferring VPN start until Wi-Fi login completes.");
+                SetStatus(TunnelStatus.CaptivePortal);
+                NotificationService.Instance.ShowCaptivePortalPrompt(netName, _captivePortalUrl);
+                return true;
+            }
+
+            _captivePortalUrl = null;
+            return false;
+        }
+
+        private Task<(ConnectivityProbeState State, string? PortalUrl)> ProbeConnectivityAsync()
+            => ProbeConnectivityAsync(_httpClient);
+
+        internal static async Task<(ConnectivityProbeState State, string? PortalUrl)> ProbeConnectivityAsync(
+            HttpClient httpClient,
+            string primaryUrl = "http://connectivitycheck.gstatic.com/generate_204",
+            string secondaryUrl = "http://www.msftconnecttest.com/connecttest.txt")
+        {
+            // 1. Primary probe: Google's lightweight 204 endpoint (strictly no redirects)
             try
             {
-                var cts = new CancellationTokenSource(TimeSpan.FromSeconds(2));
-                var response = await _httpClient.GetAsync("http://connectivitycheck.gstatic.com/generate_204", cts.Token);
-                return response.IsSuccessStatusCode;
+                using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(2));
+                using var response = await httpClient.GetAsync(primaryUrl, cts.Token);
+
+                if (response.StatusCode == HttpStatusCode.NoContent)
+                {
+                    return (ConnectivityProbeState.Online, null);
+                }
+
+                int code = (int)response.StatusCode;
+                if (code >= 300 && code < 400)
+                {
+                    string? location = response.Headers.Location?.ToString();
+                    return (ConnectivityProbeState.CaptivePortal, NormalizePortalUrl(location));
+                }
+
+                if (response.StatusCode == HttpStatusCode.NetworkAuthenticationRequired)
+                {
+                    string? location = response.Headers.Location?.ToString();
+                    return (ConnectivityProbeState.CaptivePortal, !string.IsNullOrWhiteSpace(location) ? NormalizePortalUrl(location) : primaryUrl);
+                }
+
+                if (response.StatusCode == HttpStatusCode.OK)
+                {
+                    // Captive portal injected inline HTML instead of returning 204 No Content
+                    return (ConnectivityProbeState.CaptivePortal, primaryUrl);
+                }
             }
             catch
             {
-                try
-                {
-                    var dnsTask = Dns.GetHostAddressesAsync("www.msftconnecttest.com");
-                    if (await Task.WhenAny(dnsTask, Task.Delay(2000)) == dnsTask)
-                    {
-                        var addrs = await dnsTask;
-                        return addrs != null && addrs.Length > 0;
-                    }
-                }
-                catch { }
-                return false;
+                // Network timeout / unreachable, fall through to secondary probe
             }
+
+            // 2. Secondary probe: Microsoft NCSI text check (exact body match; immune to spoofed DNS/HTML)
+            try
+            {
+                using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(2));
+                using var response = await httpClient.GetAsync(secondaryUrl, cts.Token);
+
+                int code = (int)response.StatusCode;
+                if (code >= 300 && code < 400)
+                {
+                    string? location = response.Headers.Location?.ToString();
+                    return (ConnectivityProbeState.CaptivePortal, NormalizePortalUrl(location));
+                }
+
+                if (response.StatusCode == HttpStatusCode.NetworkAuthenticationRequired)
+                {
+                    string? location = response.Headers.Location?.ToString();
+                    return (ConnectivityProbeState.CaptivePortal, !string.IsNullOrWhiteSpace(location) ? NormalizePortalUrl(location) : secondaryUrl);
+                }
+
+                if (response.StatusCode == HttpStatusCode.OK)
+                {
+                    string body = (await response.Content.ReadAsStringAsync(cts.Token)).Trim();
+                    if (string.Equals(body, "Microsoft Connect Test", StringComparison.Ordinal))
+                    {
+                        return (ConnectivityProbeState.Online, null);
+                    }
+
+                    // 200 OK with unexpected HTML/text body => captive portal interception
+                    return (ConnectivityProbeState.CaptivePortal, secondaryUrl);
+                }
+            }
+            catch
+            {
+                // Both probes unreachable
+            }
+
+            return (ConnectivityProbeState.Unreachable, null);
+        }
+
+        internal static string NormalizePortalUrl(string? candidate)
+        {
+            if (!string.IsNullOrWhiteSpace(candidate) &&
+                Uri.TryCreate(candidate, UriKind.Absolute, out var uri) &&
+                (uri.Scheme == Uri.UriSchemeHttp || uri.Scheme == Uri.UriSchemeHttps))
+            {
+                return uri.ToString();
+            }
+
+            return "http://neverssl.com";
+        }
+
+        private async Task<bool> CheckInternetHealthAsync()
+        {
+            var (state, _) = await ProbeConnectivityAsync();
+            return state == ConnectivityProbeState.Online;
         }
 
         private async Task CheckHandshakeWatchdogCoreAsync()
@@ -446,12 +634,18 @@ namespace WireFox.Services
             _lastRxBytes = details.TransferRxBytes;
 
             // Probe internet connectivity (DNS / HTTP 204)
-            bool internetHealthy = await CheckInternetHealthAsync();
+            // If the kill switch is already engaged and the handshake is still stale, skip the 4s HTTP timeout
+            // so _watchdogLock stays responsive for instant Disengage/Restart/Trusted-Network transitions.
+            bool internetHealthy = (WfpKillSwitchService.Instance.IsEngaged && handshakeStale)
+                ? false
+                : await CheckInternetHealthAsync();
 
             if (internetHealthy && !handshakeStale)
             {
                 _consecutiveFailures = 0;
                 _blockedWarningSent = false;
+                _isGatewayOfflineLogged = false;
+                WfpKillSwitchService.Instance.Disengage();
                 return;
             }
 
@@ -460,9 +654,19 @@ namespace WireFox.Services
             if (!gatewayReachable)
             {
                 // Physical network itself is disconnected or down - do not blame WireGuard
-                LoggingService.Instance.Debug("WatchdogService", 
-                    "Local default gateway is unreachable; physical network is offline. Skipping tunnel recovery.");
+                if (!_isGatewayOfflineLogged)
+                {
+                    _isGatewayOfflineLogged = true;
+                    LoggingService.Instance.Debug("WatchdogService", 
+                        "Local default gateway is unreachable; physical network is offline. Skipping tunnel recovery.");
+                }
                 return;
+            }
+
+            if (_isGatewayOfflineLogged)
+            {
+                _isGatewayOfflineLogged = false;
+                LoggingService.Instance.Debug("WatchdogService", "Local default gateway is reachable again.");
             }
 
             // Local router IS reachable, but tunnel traffic is blackholed / dead
@@ -476,7 +680,10 @@ namespace WireFox.Services
                 return;
             }
 
-            string action = !string.IsNullOrWhiteSpace(config.ActionOnFailure) ? config.ActionOnFailure.ToLowerInvariant() : "restart";
+            string rawAction = !string.IsNullOrWhiteSpace(profile.ActionOnFailure)
+                ? profile.ActionOnFailure
+                : config.ActionOnFailure;
+            string action = !string.IsNullOrWhiteSpace(rawAction) ? rawAction.ToLowerInvariant() : "restart";
 
             switch (action)
             {
@@ -496,6 +703,20 @@ namespace WireFox.Services
                     }
                     break;
 
+                case "killswitch":
+                    if (!WfpKillSwitchService.Instance.IsEngaged)
+                    {
+                        var currentNet = NetworkMonitorService.Instance.CurrentState;
+                        LoggingService.Instance.Warning("WatchdogService",
+                            $"ActionOnFailure='killswitch'. Engaging ephemeral WFP Kill Switch for '{targetInterface}'.");
+                        bool engaged = WfpKillSwitchService.Instance.Engage(currentNet.GatewayIp, details.Endpoint, targetInterface);
+                        if (engaged)
+                        {
+                            NotificationService.Instance.ShowKillSwitchEngagedPrompt(targetInterface);
+                        }
+                    }
+                    break;
+
                 case "restart":
                 default:
                     _restartTimestamps.RemoveAll(t => DateTime.UtcNow - t > TimeSpan.FromMinutes(3));
@@ -511,8 +732,11 @@ namespace WireFox.Services
 
                     LoggingService.Instance.Warning("WatchdogService", $"Auto-recovering zombie tunnel '{targetInterface}'...");
                     await ForceRestartTunnelCoreAsync();
-                    NotificationService.Instance.ShowNotification("WireGuard Restored", 
-                        "WireGuard connection was automatically restored after detecting a driver freeze.");
+                    if (_status != TunnelStatus.CaptivePortal)
+                    {
+                        NotificationService.Instance.ShowNotification("WireGuard Restored", 
+                            "WireGuard connection was automatically restored after detecting a driver freeze.");
+                    }
                     break;
             }
         }
@@ -597,6 +821,23 @@ namespace WireFox.Services
                     }
                     break;
 
+                case "open_captive_portal":
+                    try
+                    {
+                        string urlToOpen = NormalizePortalUrl(!string.IsNullOrWhiteSpace(param) ? param : _captivePortalUrl);
+                        LoggingService.Instance.Info("WatchdogService", $"Opening captive portal login page: {urlToOpen}");
+                        Process.Start(new ProcessStartInfo
+                        {
+                            FileName = urlToOpen,
+                            UseShellExecute = true
+                        });
+                    }
+                    catch (Exception ex)
+                    {
+                        LoggingService.Instance.Error("WatchdogService", "Failed to open captive portal login URL", ex);
+                    }
+                    break;
+
                 case "open_settings":
                     System.Windows.Application.Current?.Dispatcher.InvokeAsync(() =>
                     {
@@ -625,6 +866,7 @@ namespace WireFox.Services
         }
 
         private string? _lastInterface;
+        private string? _lastBackend;
         private int _lastTrustedNetworksCount;
         private int _lastTrustedGatewaysCount;
 
@@ -632,26 +874,40 @@ namespace WireFox.Services
         {
             try
             {
+            var activeProfileForPolicy = config.GetProfile(config.WireGuardInterface);
+            string effectivePolicy = !string.IsNullOrWhiteSpace(activeProfileForPolicy.ActionOnFailure)
+                ? activeProfileForPolicy.ActionOnFailure
+                : config.ActionOnFailure;
+            if (!string.Equals(effectivePolicy, "killswitch", StringComparison.OrdinalIgnoreCase))
+            {
+                WfpKillSwitchService.Instance.Disengage();
+            }
+
+            string currentBackend = activeProfileForPolicy.Backend ?? "auto";
             bool interfaceChanged = !string.Equals(_lastInterface, config.WireGuardInterface, StringComparison.OrdinalIgnoreCase);
+            bool backendChanged = _lastBackend != null && !string.Equals(_lastBackend, currentBackend, StringComparison.OrdinalIgnoreCase);
             bool networksChanged = _lastTrustedNetworksCount != config.TrustedNetworks.Count ||
                                    _lastTrustedGatewaysCount != config.TrustedGateways.Count;
 
             string? prevInterface = _lastInterface;
             _lastInterface = config.WireGuardInterface;
+            _lastBackend = currentBackend;
             _lastTrustedNetworksCount = config.TrustedNetworks.Count;
             _lastTrustedGatewaysCount = config.TrustedGateways.Count;
 
-            // If user switched tunnel in settings while old tunnel was running, switch seamlessly!
-            if (interfaceChanged && !string.IsNullOrEmpty(prevInterface) && !string.IsNullOrEmpty(config.WireGuardInterface))
+            // If user switched tunnel or backend (WireGuard <-> AmneziaWG) in settings while tunnel was running, switch seamlessly!
+            if ((interfaceChanged || backendChanged) && !string.IsNullOrEmpty(prevInterface) && !string.IsNullOrEmpty(config.WireGuardInterface))
             {
                 await _watchdogLock.WaitAsync();
                 try
                 {
                     var cli = WireGuardCliService.Instance;
-                    if (cli.IsTunnelServiceRunning(prevInterface))
+                    if (cli.IsTunnelServiceRunning(prevInterface) || cli.IsTunnelServiceRunning(config.WireGuardInterface))
                     {
                         LoggingService.Instance.Info("WatchdogService", 
-                            $"Tunnel interface switched from '{prevInterface}' to '{config.WireGuardInterface}'. Switching active service...");
+                            backendChanged && !interfaceChanged
+                                ? $"Tunnel backend for '{config.WireGuardInterface}' changed to '{currentBackend}'. Switching active service..."
+                                : $"Tunnel interface switched from '{prevInterface}' to '{config.WireGuardInterface}'. Switching active service...");
                         SetStatus(TunnelStatus.Connecting);
                         await cli.StopTunnelAsync(prevInterface);
                         _tunnelStartedUtc = DateTime.UtcNow;
@@ -698,6 +954,7 @@ namespace WireFox.Services
 
             _sessionExpiresUtc = DateTime.UtcNow.Add(duration);
             _warningSentForCurrentSession = false;
+            WfpKillSwitchService.Instance.Disengage();
             await cli.StopTunnelAsync(targetInterface);
             SetStatus(TunnelStatus.Paused);
             SessionTimeRemainingUpdated?.Invoke(duration);
@@ -729,6 +986,7 @@ namespace WireFox.Services
 
                 _sessionExpiresUtc = DateTime.UtcNow.Add(duration);
                 _warningSentForCurrentSession = false;
+                WfpKillSwitchService.Instance.Disengage();
 
                 if (!cli.IsTunnelServiceRunning(targetInterface))
                 {
@@ -768,7 +1026,9 @@ namespace WireFox.Services
             var profile = config.GetProfile(targetInterface);
 
             _sessionExpiresUtc = null;
+            _captivePortalUrl = null;
             _warningSentForCurrentSession = false;
+            WfpKillSwitchService.Instance.Disengage();
             SessionTimeRemainingUpdated?.Invoke(null);
 
             if (!cli.IsTunnelServiceRunning(targetInterface))
@@ -811,6 +1071,7 @@ namespace WireFox.Services
             var profile = config.GetProfile(targetInterface);
 
             LoggingService.Instance.Warning("WatchdogService", $"Restarting tunnel '{targetInterface}' gracefully...");
+            WfpKillSwitchService.Instance.Disengage();
             SetStatus(TunnelStatus.Connecting);
 
             // Attempt graceful restart first; only escalate to nuclear wipeout if graceful stop fails
@@ -821,14 +1082,15 @@ namespace WireFox.Services
                 await cli.StopAllTunnelsAsync(true);
                 await Task.Delay(1000);
 
-                // Relaunch the WireGuard UI first so the manager is ready
-                if (!string.IsNullOrEmpty(cli.WireGuardExePath))
+                // Relaunch the WireGuard / AmneziaWG UI first so the manager is ready
+                string? managerExe = cli.GetManagerExePath(targetInterface);
+                if (!string.IsNullOrEmpty(managerExe))
                 {
                     try
                     {
                         Process.Start(new ProcessStartInfo
                         {
-                            FileName = cli.WireGuardExePath,
+                            FileName = managerExe,
                             UseShellExecute = true
                         });
                         await Task.Delay(1000); // Give the UI a second to initialize
@@ -839,6 +1101,13 @@ namespace WireFox.Services
             else
             {
                 await Task.Delay(500);
+            }
+
+            // While tunnel is down, check whether a captive portal (e.g. expired hotel session) caused the blackout
+            var netState = NetworkMonitorService.Instance.CurrentState;
+            if (await TryDeferForCaptivePortalAsync(netState, config))
+            {
+                return;
             }
 
             _tunnelStartedUtc = DateTime.UtcNow;
@@ -859,6 +1128,7 @@ namespace WireFox.Services
                 var cli = WireGuardCliService.Instance;
                 LoggingService.Instance.Warning("WatchdogService", "KillAllWireGuardAsync invoked: force-stopping all tunnels!");
                 _isManuallyDisabled = true;
+                WfpKillSwitchService.Instance.Disengage();
                 SetStatus(TunnelStatus.Disconnected);
                 await cli.StopAllTunnelsAsync(true);
                 await RefreshStatusCoreAsync();
@@ -885,6 +1155,7 @@ namespace WireFox.Services
                 {
                     // User explicitly turns OFF tunnel
                     _isManuallyDisabled = true;
+                    WfpKillSwitchService.Instance.Disengage();
                     LoggingService.Instance.Info("WatchdogService", $"User manually toggled OFF tunnel '{targetInterface}'");
                     SetStatus(TunnelStatus.Disconnected);
                     await cli.StopTunnelAsync(targetInterface);

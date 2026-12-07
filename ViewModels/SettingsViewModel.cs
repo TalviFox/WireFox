@@ -27,6 +27,7 @@ namespace WireFox.ViewModels
         private bool _isRefreshingTunnels;
         private bool _isInitialSetup;
         private bool _checkForUpdates = true;
+        private bool _detectCaptivePortals = true;
         private bool _isCheckingForUpdates;
         private bool _isUpdateAvailable;
         private bool _isUpdating;
@@ -58,8 +59,23 @@ namespace WireFox.ViewModels
             : $"Tunnel Configuration ({InterfaceName})";
 
         public List<string> Themes { get; } = new() { "System", "Light", "Dark" };
-        public List<string> FailureActions { get; } = new() { "Auto-Recover (Restart)", "Auto-Pause (15 Mins)", "Prompt Only" };
+        public List<string> FailureActions { get; } = new() { "Auto-Recover (Restart)", "Auto-Pause (15 Mins)", "Prompt Only", "Block All Traffic (Kill Switch)" };
+        public List<string> TunnelBackends { get; } = new() { "Auto-Detect", "WireGuard", "AmneziaWG" };
+        public bool ShowBackendSelector => WireGuardCliService.Instance.IsAmneziaWgInstalled;
         public ObservableCollection<string> AvailableTunnels { get; } = new();
+
+        private string _selectedBackend = "Auto-Detect";
+        public string SelectedBackend
+        {
+            get => _selectedBackend;
+            set
+            {
+                if (SetProperty(ref _selectedBackend, value))
+                {
+                    AutoSave();
+                }
+            }
+        }
 
         private string _actionOnFailure = "Auto-Recover (Restart)";
         public string ActionOnFailure
@@ -209,6 +225,19 @@ namespace WireFox.ViewModels
                 if (SetProperty(ref _checkForUpdates, value))
                 {
                     ConfigManager.Instance.Config.CheckForUpdates = value;
+                    ConfigManager.Instance.SaveConfig();
+                }
+            }
+        }
+
+        public bool DetectCaptivePortals
+        {
+            get => _detectCaptivePortals;
+            set
+            {
+                if (SetProperty(ref _detectCaptivePortals, value))
+                {
+                    ConfigManager.Instance.Config.DetectCaptivePortals = value;
                     ConfigManager.Instance.SaveConfig();
                 }
             }
@@ -469,10 +498,14 @@ namespace WireFox.ViewModels
             _checkForUpdates = config.CheckForUpdates;
             OnPropertyChanged(nameof(CheckForUpdates));
 
+            _detectCaptivePortals = config.DetectCaptivePortals;
+            OnPropertyChanged(nameof(DetectCaptivePortals));
+
             _actionOnFailure = config.ActionOnFailure switch
             {
                 "pause" => "Auto-Pause (15 Mins)",
                 "prompt" => "Prompt Only",
+                "killswitch" => "Block All Traffic (Kill Switch)",
                 _ => "Auto-Recover (Restart)"
             };
             OnPropertyChanged(nameof(ActionOnFailure));
@@ -635,10 +668,30 @@ namespace WireFox.ViewModels
             _fullTunnelAllowedIPs = string.IsNullOrWhiteSpace(profile.FullTunnelAllowedIPs) ? "0.0.0.0/0, ::/0" : profile.FullTunnelAllowedIPs;
             _currentLoadedInterface = tunnelName;
 
+            string effectiveAction = !string.IsNullOrWhiteSpace(profile.ActionOnFailure)
+                ? profile.ActionOnFailure
+                : config.ActionOnFailure;
+            _actionOnFailure = effectiveAction switch
+            {
+                "pause" => "Auto-Pause (15 Mins)",
+                "prompt" => "Prompt Only",
+                "killswitch" => "Block All Traffic (Kill Switch)",
+                _ => "Auto-Recover (Restart)"
+            };
+
+            _selectedBackend = (profile.Backend ?? "auto").ToLowerInvariant() switch
+            {
+                "wireguard" => "WireGuard",
+                "amneziawg" => "AmneziaWG",
+                _ => "Auto-Detect"
+            };
+
             OnPropertyChanged(nameof(WireGuardConfigPath));
             OnPropertyChanged(nameof(HandshakeTimeoutSeconds));
             OnPropertyChanged(nameof(SplitTunnelAllowedIPs));
             OnPropertyChanged(nameof(FullTunnelAllowedIPs));
+            OnPropertyChanged(nameof(ActionOnFailure));
+            OnPropertyChanged(nameof(SelectedBackend));
         }
 
         private void SaveCurrentTunnelProfile()
@@ -652,6 +705,8 @@ namespace WireFox.ViewModels
             profile.HandshakeTimeoutSeconds = HandshakeTimeoutSeconds > 0 ? HandshakeTimeoutSeconds : 180;
             profile.SplitTunnelAllowedIPs = SplitTunnelAllowedIPs?.Trim() ?? "";
             profile.FullTunnelAllowedIPs = string.IsNullOrWhiteSpace(FullTunnelAllowedIPs) ? "0.0.0.0/0, ::/0" : FullTunnelAllowedIPs.Trim();
+            profile.ActionOnFailure = MapActionOnFailureToConfig(ActionOnFailure);
+            profile.Backend = MapBackendToConfig(SelectedBackend);
 
             config.SetProfile(_currentLoadedInterface, profile);
         }
@@ -669,20 +724,33 @@ namespace WireFox.ViewModels
             profile.HandshakeTimeoutSeconds = HandshakeTimeoutSeconds > 0 ? HandshakeTimeoutSeconds : 180;
             profile.SplitTunnelAllowedIPs = SplitTunnelAllowedIPs?.Trim() ?? "";
             profile.FullTunnelAllowedIPs = string.IsNullOrWhiteSpace(FullTunnelAllowedIPs) ? "0.0.0.0/0, ::/0" : FullTunnelAllowedIPs.Trim();
+            string mappedAction = MapActionOnFailureToConfig(ActionOnFailure);
+            profile.ActionOnFailure = mappedAction;
+            profile.Backend = MapBackendToConfig(SelectedBackend);
             config.SetProfile(effectiveTunnel, profile);
 
             config.Theme = SelectedTheme;
             config.StartMinimized = StartMinimized;
             config.StartWithWindows = StartWithWindows;
-            config.ActionOnFailure = ActionOnFailure switch
-            {
-                "Auto-Pause (15 Mins)" => "pause",
-                "Prompt Only" => "prompt",
-                _ => "restart"
-            };
+            config.ActionOnFailure = mappedAction;
 
             ConfigManager.Instance.Save(config);
         }
+
+        private static string MapActionOnFailureToConfig(string? uiValue) => uiValue switch
+        {
+            "Auto-Pause (15 Mins)" => "pause",
+            "Prompt Only" => "prompt",
+            "Block All Traffic (Kill Switch)" => "killswitch",
+            _ => "restart"
+        };
+
+        private static string MapBackendToConfig(string? uiValue) => uiValue switch
+        {
+            "WireGuard" => "wireguard",
+            "AmneziaWG" => "amneziawg",
+            _ => "auto"
+        };
 
         private void ApplyTheme(string theme)
         {

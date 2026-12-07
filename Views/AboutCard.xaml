@@ -34,7 +34,7 @@
                            HorizontalAlignment="Left"
                            Margin="0,2,0,4"
                            RenderOptions.BitmapScalingMode="NearestNeighbor" />
-                    <ui:TextBlock Text="Copyright &#xA9; 2026 FoxDen Software &#x2022; Automated WireGuard Roaming Assistant"
+                    <ui:TextBlock Text="Copyright &#xA9; 2026 FoxDen Software &#x2022; Automated WireGuard &amp; AmneziaWG Roaming Assistant"
                                   FontSize="12" Foreground="{DynamicResource TextFillColorSecondaryBrush}" Margin="0,2,0,0" TextWrapping="Wrap" />
                 </StackPanel>
             </Grid>
@@ -43,7 +43,7 @@
                 <StackPanel>
                     <ui:TextBlock Text="Developed and maintained by FoxDen Software. Source-available under PolyForm Perimeter License 1.0.0: free to inspect, fork, and use; commercial competition/repackaging prohibited."
                                   FontSize="11" Foreground="{DynamicResource TextFillColorSecondaryBrush}" Margin="0,0,0,6" TextWrapping="Wrap" />
-                    <ui:TextBlock Text="WireGuard&#xAE; is a registered trademark of Jason A. Donenfeld. WireFox is an independent companion tool and is not affiliated with, endorsed by, or sponsored by Jason A. Donenfeld or the WireGuard development team."
+                    <ui:TextBlock Text="WireGuard&#xAE; is a registered trademark of Jason A. Donenfeld. AmneziaWG is a project of AmneziaVPN. WireFox is an independent companion tool and is not affiliated with, endorsed by, or sponsored by Jason A. Donenfeld, the WireGuard development team, or AmneziaVPN."
                                   FontSize="11" Foreground="{DynamicResource TextFillColorTertiaryBrush}" TextWrapping="Wrap" />
                     <Grid Margin="0,10,0,0">
                         <Grid.ColumnDefinitions>

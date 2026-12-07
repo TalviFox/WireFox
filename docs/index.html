@@ -7,8 +7,8 @@
   <!-- Primary SEO Meta Tags -->
   <title>WireFox | VPN Roaming</title>
   <meta name="title" content="WireFox | VPN Roaming">
-  <meta name="description" content="Intelligent background companion for WireGuard on Windows 10 & 11. Auto-disconnects on trusted home Wi-Fi, auto-connects on untrusted networks, prevents gateway ARP spoofing, and recovers stalled tunnels.">
-  <meta name="keywords" content="WireGuard Windows, WireGuard auto connect, WireGuard roaming, WireGuard watchdog, WireGuard system tray, WireGuard Wi-Fi automation, WireGuard on demand Windows, ARP anti-spoofing">
+  <meta name="description" content="Intelligent background companion for WireGuard & AmneziaWG on Windows 10 & 11. Auto-disconnects on trusted home Wi-Fi, detects captive portals, prevents gateway ARP spoofing, recovers stalled tunnels, and includes an opt-in ephemeral WFP kill switch.">
+  <meta name="keywords" content="WireGuard Windows, AmneziaWG Windows, WireGuard auto connect, AmneziaWG auto connect, WireGuard roaming, WireGuard captive portal, WireGuard kill switch, WireGuard watchdog, WireGuard system tray, ARP anti-spoofing">
   <meta name="author" content="FoxDen Software">
   <meta name="robots" content="index, follow">
   <meta name="theme-color" content="#080b11">
@@ -49,11 +49,11 @@
     "name": "WireFox",
     "operatingSystem": "Windows 10, Windows 11",
     "applicationCategory": "SecurityApplication",
-    "description": "Automated roaming and watchdog manager for WireGuard on Windows laptops and desktops.",
+    "description": "Automated roaming, captive portal, ephemeral WFP kill switch, and watchdog manager for WireGuard and AmneziaWG on Windows laptops and desktops.",
     "license": "https://github.com/TalviFox/WireFox/blob/main/LICENSE",
     "url": "https://wirefox.foxdensoftware.dev/",
     "downloadUrl": "https://github.com/TalviFox/WireFox/releases",
-    "softwareVersion": "1.0.9",
+    "softwareVersion": "1.1.0",
     "author": {
       "@type": "Organization",
       "name": "FoxDen Software",
@@ -81,10 +81,10 @@
       },
       {
         "@type": "Question",
-        "name": "Do I still need the official WireGuard app installed?",
+        "name": "Do I still need the official WireGuard or AmneziaWG app installed?",
         "acceptedAnswer": {
           "@type": "Answer",
-          "text": "Yes. WireFox is a companion automation manager, not a standalone VPN client. It works alongside your official WireGuard installation through wireguard.exe and wg.exe so your existing tunnels connect and disconnect automatically based on your network."
+          "text": "Yes. WireFox is a companion automation manager, not a standalone VPN client. It works alongside official WireGuard for Windows (wireguard.exe / wg.exe) and/or AmneziaWG for Windows (amneziawg.exe / awg.exe) so your existing tunnels connect and disconnect automatically based on your network."
         }
       },
       {
@@ -92,7 +92,7 @@
         "name": "What is WireFox actually doing behind the scenes?",
         "acceptedAnswer": {
           "@type": "Answer",
-          "text": "WireFox listens to Windows network adapter events, verifies router hardware against ARP gateway tables, and manages your WireGuard tunnels via the official CLI—automatically hitting Connect the split second you leave trusted Wi-Fi."
+          "text": "WireFox listens to Windows network adapter events, verifies router hardware against ARP gateway tables, and manages your WireGuard tunnels via the official CLI, automatically hitting Connect the split second you leave trusted Wi-Fi."
         }
       },
       {
@@ -804,7 +804,7 @@
             <strong>Early Access &amp; Security Disclaimer:</strong> WireFox is independent, early-access software provided on an "as is" and "as available" basis without warranties of any kind, express or implied. While WireFox is designed to automate and manage WireGuard tunnels, network conditions and local adapter behaviors vary. Users are solely responsible for ensuring their network environment and data security requirements are satisfied.
           </div>
           <div class="footer-disclaimer">
-            <a href="https://www.wireguard.com" target="_blank" rel="noopener noreferrer" style="color:var(--brand-frost-light); text-decoration:underline;">WireGuard&reg;</a> is a registered trademark of Jason A. Donenfeld. WireFox is an independent companion project and is not affiliated with, endorsed by, or sponsored by Jason A. Donenfeld or the WireGuard development team.
+            <a href="https://www.wireguard.com" target="_blank" rel="noopener noreferrer" style="color:var(--brand-frost-light); text-decoration:underline;">WireGuard&reg;</a> is a registered trademark of Jason A. Donenfeld. <a href="https://github.com/amnezia-vpn/amneziawg-windows-client" target="_blank" rel="noopener noreferrer" style="color:var(--brand-frost-light); text-decoration:underline;">AmneziaWG</a> is a project of AmneziaVPN. WireFox is an independent companion project and is not affiliated with, endorsed by, or sponsored by Jason A. Donenfeld, the WireGuard development team, or AmneziaVPN.
           </div>
         </div>
         <div>

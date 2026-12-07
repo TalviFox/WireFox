@@ -147,6 +147,17 @@ namespace WireFox.Services
                     }
                 }
 
+                // Skip background update checks when physical network is offline / has no gateway yet
+                if (!isManual)
+                {
+                    var netState = NetworkMonitorService.Instance.CurrentState;
+                    if (!netState.IsConnected || string.IsNullOrWhiteSpace(netState.GatewayIp))
+                    {
+                        LoggingService.Instance.Info("UpdateService", "Skipping background update check; network is offline or no default gateway assigned.");
+                        return null;
+                    }
+                }
+
                 LoggingService.Instance.Info("UpdateService", "Querying GitHub Releases API...");
                 using var response = await _httpClient.GetAsync(ReleasesApiUrl);
                 if (!response.IsSuccessStatusCode)
@@ -196,6 +207,18 @@ namespace WireFox.Services
                     UpdateCheckCompleted?.Invoke("WireFox is up to date.");
                     return null;
                 }
+            }
+            catch (HttpRequestException ex) when (!isManual)
+            {
+                LoggingService.Instance.Warning("UpdateService", $"Background update check skipped (network unreachable): {ex.Message}");
+                UpdateCheckCompleted?.Invoke($"Check failed: {ex.Message}");
+                return null;
+            }
+            catch (TaskCanceledException ex) when (!isManual)
+            {
+                LoggingService.Instance.Warning("UpdateService", $"Background update check timed out: {ex.Message}");
+                UpdateCheckCompleted?.Invoke("Check timed out.");
+                return null;
             }
             catch (Exception ex)
             {

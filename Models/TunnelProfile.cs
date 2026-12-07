@@ -15,5 +15,11 @@ namespace WireFox.Models
 
         [JsonPropertyName("handshake_timeout_seconds")]
         public int HandshakeTimeoutSeconds { get; set; } = 180;
+
+        [JsonPropertyName("action_on_failure")]
+        public string? ActionOnFailure { get; set; }
+
+        [JsonPropertyName("backend")]
+        public string Backend { get; set; } = "auto";
     }
 }

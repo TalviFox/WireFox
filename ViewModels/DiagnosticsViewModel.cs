@@ -69,6 +69,7 @@ namespace WireFox.ViewModels
         public ICommand CopyLogsCommand { get; }
         public ICommand OpenLogFileCommand { get; }
         public ICommand RunScanCommand { get; }
+        public ICommand ResetTunnelServicesCommand { get; }
 
         public DiagnosticsViewModel()
         {
@@ -78,6 +79,7 @@ namespace WireFox.ViewModels
             CopyLogsCommand = new RelayCommand(CopyLogsToClipboard);
             OpenLogFileCommand = new RelayCommand(OpenLogFile);
             RunScanCommand = new RelayCommand(async () => await RunDiagnosticsScanAsync());
+            ResetTunnelServicesCommand = new RelayCommand(async () => await ExecuteResetTunnelServicesAsync());
 
             _ = UpdateSummaryAsync();
             WatchdogService.Instance.TunnelDetailsUpdated += info => { _ = UpdateSummaryAsync(); };
@@ -94,12 +96,17 @@ namespace WireFox.ViewModels
             try
             {
                 var cli = WireGuardCliService.Instance;
-                var (isInstalled, active) = await Task.Run(() => (cli.IsInstalled, cli.GetActiveInterfaceNames()));
+                var (isWgInstalled, isAwgInstalled, active) = await Task.Run(() =>
+                    (cli.IsWireGuardInstalled, cli.IsAmneziaWgInstalled, cli.GetActiveInterfaceNames()));
                 var net = NetworkMonitorService.Instance.CurrentState;
 
-                string wgStatus = isInstalled
-                    ? "Installed (wg.exe & wireguard.exe)"
-                    : "Not Found";
+                string wgStatus = (isWgInstalled, isAwgInstalled) switch
+                {
+                    (true, true) => "Installed (WireGuard + AmneziaWG)",
+                    (true, false) => "Installed (wg.exe & wireguard.exe)",
+                    (false, true) => "Installed (AmneziaWG: awg.exe & amneziawg.exe)",
+                    _ => "Not Found"
+                };
                 string activeStatus = active.Count > 0
                     ? string.Join(", ", active)
                     : "None (Inactive)";
@@ -167,6 +174,40 @@ namespace WireFox.ViewModels
             }
         }
 
+        private async Task ExecuteResetTunnelServicesAsync()
+        {
+            var confirm = System.Windows.MessageBox.Show(
+                "For troubleshooting only: This will stop and uninstall all WireGuard / AmneziaWG Windows tunnel services (/uninstalltunnelservice) and disengage any active kill switch.\n\n" +
+                "Your .conf files and WireFox settings will NOT be deleted, and your VPN will temporarily disconnect.\n\n" +
+                "Continue?",
+                "Reset Tunnel Services (Troubleshooting)",
+                MessageBoxButton.YesNo,
+                MessageBoxImage.Warning);
+
+            if (confirm != MessageBoxResult.Yes)
+            {
+                return;
+            }
+
+            try
+            {
+                WfpKillSwitchService.Instance.Disengage();
+                int removed = await WireGuardCliService.Instance.UninstallAllTunnelServicesAsync();
+                await WatchdogService.Instance.RefreshStatusAsync();
+                await UpdateSummaryAsync();
+
+                NotificationService.Instance.ShowNotification(
+                    "Tunnel Services Reset",
+                    removed > 0
+                        ? $"Uninstalled {removed} tunnel service(s) and cleared active kill switch rules."
+                        : "No installed WireGuard / AmneziaWG tunnel services were found.");
+            }
+            catch (Exception ex)
+            {
+                LoggingService.Instance.Error("Diagnostics", "Reset tunnel services failed", ex);
+            }
+        }
+
         public async Task RunDiagnosticsScanAsync()
         {
             if (Interlocked.CompareExchange(ref _isRunningScan, 1, 0) != 0)
@@ -179,9 +220,14 @@ namespace WireFox.ViewModels
                 LoggingService.Instance.Info("Diagnostics", "=== STARTING DIAGNOSTIC SYSTEM SCAN ===");
 
                 var cli = WireGuardCliService.Instance;
-                LoggingService.Instance.Info("Diagnostics", $"WireGuard Installed: {cli.IsInstalled}");
+                LoggingService.Instance.Info("Diagnostics", $"WireGuard Installed: {cli.IsWireGuardInstalled} | AmneziaWG Installed: {cli.IsAmneziaWgInstalled}");
                 LoggingService.Instance.Info("Diagnostics", $"WireGuard Exe: {cli.WireGuardExePath ?? "NOT FOUND"}");
                 LoggingService.Instance.Info("Diagnostics", $"WG CLI Exe: {cli.WgExePath ?? "NOT FOUND"}");
+                if (cli.IsAmneziaWgInstalled)
+                {
+                    LoggingService.Instance.Info("Diagnostics", $"AmneziaWG Exe: {cli.AmneziaWgExePath ?? "NOT FOUND"}");
+                    LoggingService.Instance.Info("Diagnostics", $"AWG CLI Exe: {cli.AwgExePath ?? "NOT FOUND"}");
+                }
 
                 var (discovered, active) = await Task.Run(() => (cli.GetDiscoveredTunnelNames(), cli.GetActiveInterfaceNames()));
                 LoggingService.Instance.Info("Diagnostics", $"Discovered Tunnels ({discovered.Count}): {string.Join(", ", discovered)}");

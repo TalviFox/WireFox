@@ -11,9 +11,16 @@ using System.Runtime.InteropServices;
 
 namespace WireFox.Services
 {
+    public enum TunnelBackend
+    {
+        WireGuard,
+        AmneziaWG
+    }
+
     public class WireGuardTunnelInfo
     {
         public string InterfaceName { get; set; } = string.Empty;
+        public TunnelBackend Backend { get; set; } = TunnelBackend.WireGuard;
         public bool IsActive { get; set; }
         public bool IsServiceInstalled { get; set; }
         public bool IsServiceRunning { get; set; }
@@ -52,8 +59,23 @@ namespace WireFox.Services
 
         public static bool IsValidInterfaceName(string? name) => !string.IsNullOrWhiteSpace(name) && InterfaceNameRegex.IsMatch(name);
 
+        private static readonly HashSet<string> AmneziaWgConfigKeys = new(StringComparer.OrdinalIgnoreCase)
+        {
+            "Jc", "Jmin", "Jmax",
+            "S1", "S2", "S3", "S4",
+            "H1", "H2", "H3", "H4",
+            "I1", "I2", "I3", "I4", "I5"
+        };
+
+        private const string WireGuardServicePrefix = "WireGuardTunnel$";
+        private const string AmneziaWgServicePrefix = "AmneziaWGTunnel$";
+        private const string WireGuardDpapiDir = @"C:\Program Files\WireGuard\Data\Configurations";
+        private const string AmneziaWgDpapiDir = @"C:\Program Files\AmneziaWG\Data\Configurations";
+
         private string? _wireguardExePath;
         private string? _wgExePath;
+        private string? _amneziaWgExePath;
+        private string? _awgExePath;
         private readonly System.Threading.SemaphoreSlim _tunnelOperationLock = new(1, 1);
 
         [DllImport("dnsapi.dll", EntryPoint = "DnsFlushResolverCache")]
@@ -144,7 +166,11 @@ namespace WireFox.Services
                     try
                     {
                         var proc = Process.GetProcessById(pid);
-                        if (proc.ProcessName.Contains("wireguard", StringComparison.OrdinalIgnoreCase))
+                        bool isExpectedProcess = serviceName.StartsWith(AmneziaWgServicePrefix, StringComparison.OrdinalIgnoreCase)
+                            ? proc.ProcessName.Contains("amneziawg", StringComparison.OrdinalIgnoreCase)
+                            : proc.ProcessName.Contains("wireguard", StringComparison.OrdinalIgnoreCase);
+
+                        if (isExpectedProcess)
                         {
                             LoggingService.Instance.Warning("WireGuardCli", 
                                 $"Forcefully terminating hung service process '{proc.ProcessName}' (PID: {pid})...");
@@ -216,13 +242,26 @@ namespace WireFox.Services
             DiscoverExecutables();
         }
 
-        public bool IsInstalled => !string.IsNullOrEmpty(_wireguardExePath) || !string.IsNullOrEmpty(_wgExePath);
+        public bool IsWireGuardInstalled => !string.IsNullOrEmpty(_wireguardExePath) || !string.IsNullOrEmpty(_wgExePath);
+        public bool IsAmneziaWgInstalled => !string.IsNullOrEmpty(_amneziaWgExePath) || !string.IsNullOrEmpty(_awgExePath);
+        public bool IsInstalled => IsWireGuardInstalled || IsAmneziaWgInstalled;
         public string? WireGuardExePath => _wireguardExePath;
         public string? WgExePath => _wgExePath;
+        public string? AmneziaWgExePath => _amneziaWgExePath;
+        public string? AwgExePath => _awgExePath;
+
+        public string? GetManagerExePath(string? interfaceName = null)
+        {
+            if (!string.IsNullOrWhiteSpace(interfaceName) && ResolveBackend(interfaceName) == TunnelBackend.AmneziaWG)
+            {
+                return _amneziaWgExePath;
+            }
+            return _wireguardExePath ?? _amneziaWgExePath;
+        }
 
         private void DiscoverExecutables()
         {
-            string[] standardDirs = new[]
+            string[] wgDirs = new[]
             {
                 @"C:\Program Files\WireGuard",
                 @"C:\Program Files (x86)\WireGuard",
@@ -230,7 +269,7 @@ namespace WireFox.Services
                 AppDomain.CurrentDomain.BaseDirectory
             };
 
-            foreach (var dir in standardDirs)
+            foreach (var dir in wgDirs)
             {
                 if (Directory.Exists(dir))
                 {
@@ -251,8 +290,45 @@ namespace WireFox.Services
             if (_wgExePath == null) _wgExePath = FindInPath("wg.exe");
             if (_wireguardExePath == null) _wireguardExePath = FindInPath("wireguard.exe");
 
-            LoggingService.Instance.Info("WireGuardCli", 
-                $"Executables Discovered: wireguard.exe='{_wireguardExePath}', wg.exe='{_wgExePath}'");
+            string[] awgDirs = new[]
+            {
+                @"C:\Program Files\AmneziaWG",
+                @"C:\Program Files (x86)\AmneziaWG",
+                Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "AmneziaWG"),
+                AppDomain.CurrentDomain.BaseDirectory
+            };
+
+            foreach (var dir in awgDirs)
+            {
+                if (Directory.Exists(dir))
+                {
+                    string awgExe = Path.Combine(dir, "awg.exe");
+                    string amneziawgExe = Path.Combine(dir, "amneziawg.exe");
+
+                    if (File.Exists(awgExe) && _awgExePath == null)
+                    {
+                        _awgExePath = awgExe;
+                    }
+                    if (File.Exists(amneziawgExe) && _amneziaWgExePath == null)
+                    {
+                        _amneziaWgExePath = amneziawgExe;
+                    }
+                }
+            }
+
+            if (_awgExePath == null) _awgExePath = FindInPath("awg.exe");
+            if (_amneziaWgExePath == null) _amneziaWgExePath = FindInPath("amneziawg.exe");
+
+            if (IsAmneziaWgInstalled)
+            {
+                LoggingService.Instance.Info("WireGuardCli",
+                    $"Executables Discovered: wireguard.exe='{_wireguardExePath}', wg.exe='{_wgExePath}', amneziawg.exe='{_amneziaWgExePath}', awg.exe='{_awgExePath}'");
+            }
+            else
+            {
+                LoggingService.Instance.Info("WireGuardCli",
+                    $"Executables Discovered: wireguard.exe='{_wireguardExePath}', wg.exe='{_wgExePath}'");
+            }
         }
 
         private string? FindInPath(string filename)
@@ -272,7 +348,151 @@ namespace WireFox.Services
             return null;
         }
 
-        public string GetServiceName(string interfaceName) => $"WireGuardTunnel${interfaceName}";
+        public static bool IsAmneziaWgConfigFile(string? path)
+        {
+            if (string.IsNullOrWhiteSpace(path) || !File.Exists(path)) return false;
+
+            if (path.StartsWith(AmneziaWgDpapiDir, StringComparison.OrdinalIgnoreCase))
+            {
+                return true;
+            }
+
+            if (path.EndsWith(".dpapi", StringComparison.OrdinalIgnoreCase))
+            {
+                return false;
+            }
+
+            try
+            {
+                bool inInterfaceSection = false;
+                foreach (var rawLine in File.ReadLines(path).Take(80))
+                {
+                    string line = rawLine.Trim();
+                    if (string.IsNullOrEmpty(line) || line.StartsWith('#') || line.StartsWith(';'))
+                    {
+                        continue;
+                    }
+
+                    if (line.StartsWith('[') && line.EndsWith(']'))
+                    {
+                        inInterfaceSection = line.Equals("[Interface]", StringComparison.OrdinalIgnoreCase);
+                        continue;
+                    }
+
+                    if (!inInterfaceSection) continue;
+
+                    int eqIdx = line.IndexOf('=');
+                    if (eqIdx > 0)
+                    {
+                        string key = line.Substring(0, eqIdx).Trim();
+                        if (AmneziaWgConfigKeys.Contains(key))
+                        {
+                            return true;
+                        }
+                    }
+                }
+            }
+            catch { }
+
+            return false;
+        }
+
+        public TunnelBackend ResolveBackend(string interfaceName, string? configPath = null)
+        {
+            // Fast-path: zero behavior change when AmneziaWG is not installed
+            if (!IsAmneziaWgInstalled)
+            {
+                return TunnelBackend.WireGuard;
+            }
+
+            // 0. Honor explicit per-tunnel user override ("wireguard" or "amneziawg")
+            if (!string.IsNullOrWhiteSpace(interfaceName))
+            {
+                try
+                {
+                    var config = ConfigManager.Instance.Config;
+                    if (config.Tunnels.TryGetValue(interfaceName.Trim(), out var profile) &&
+                        !string.IsNullOrWhiteSpace(profile.Backend))
+                    {
+                        if (profile.Backend.Equals("amneziawg", StringComparison.OrdinalIgnoreCase))
+                        {
+                            return TunnelBackend.AmneziaWG;
+                        }
+                        if (profile.Backend.Equals("wireguard", StringComparison.OrdinalIgnoreCase))
+                        {
+                            return TunnelBackend.WireGuard;
+                        }
+                    }
+                }
+                catch { }
+            }
+
+            if (!string.IsNullOrWhiteSpace(interfaceName))
+            {
+                // 1. Check installed Windows tunnel services in SCM (authoritative)
+                try
+                {
+                    var services = ServiceController.GetServices();
+                    string wgSvc = WireGuardServicePrefix + interfaceName;
+                    string awgSvc = AmneziaWgServicePrefix + interfaceName;
+
+                    bool hasAwg = services.Any(s => s.ServiceName.Equals(awgSvc, StringComparison.OrdinalIgnoreCase));
+                    bool hasWg = services.Any(s => s.ServiceName.Equals(wgSvc, StringComparison.OrdinalIgnoreCase));
+
+                    if (hasAwg && !hasWg) return TunnelBackend.AmneziaWG;
+                    if (hasWg && !hasAwg) return TunnelBackend.WireGuard;
+                    if (hasAwg && hasWg)
+                    {
+                        bool awgRunning = services.Any(s => s.ServiceName.Equals(awgSvc, StringComparison.OrdinalIgnoreCase) &&
+                            (s.Status == ServiceControllerStatus.Running || s.Status == ServiceControllerStatus.StartPending));
+                        if (awgRunning) return TunnelBackend.AmneziaWG;
+                    }
+                }
+                catch { }
+            }
+
+            // 2. Inspect explicit config path if provided
+            if (!string.IsNullOrWhiteSpace(configPath) && File.Exists(configPath))
+            {
+                if (IsAmneziaWgConfigFile(configPath))
+                {
+                    return TunnelBackend.AmneziaWG;
+                }
+                if (configPath.StartsWith(WireGuardDpapiDir, StringComparison.OrdinalIgnoreCase))
+                {
+                    return TunnelBackend.WireGuard;
+                }
+            }
+
+            // 3. Check DPAPI config directories
+            if (!string.IsNullOrWhiteSpace(interfaceName))
+            {
+                string awgDpapi = Path.Combine(AmneziaWgDpapiDir, $"{interfaceName}.conf.dpapi");
+                string wgDpapi = Path.Combine(WireGuardDpapiDir, $"{interfaceName}.conf.dpapi");
+                bool awgDpapiExists = File.Exists(awgDpapi);
+                bool wgDpapiExists = File.Exists(wgDpapi);
+
+                if (awgDpapiExists && !wgDpapiExists) return TunnelBackend.AmneziaWG;
+                if (wgDpapiExists && !awgDpapiExists) return TunnelBackend.WireGuard;
+
+                // 4. Inspect resolved plaintext .conf file for AmneziaWG-only keys (Jc/S1-S4/H1-H4/I1-I5)
+                string? resolvedConf = ResolvePlaintextConfigPath(interfaceName);
+                if (IsAmneziaWgConfigFile(resolvedConf))
+                {
+                    return TunnelBackend.AmneziaWG;
+                }
+            }
+
+            // 5. Fallback: prefer WireGuard if installed, otherwise AmneziaWG
+            return IsWireGuardInstalled ? TunnelBackend.WireGuard : TunnelBackend.AmneziaWG;
+        }
+
+        public string GetServiceName(string interfaceName) => GetServiceName(interfaceName, ResolveBackend(interfaceName));
+
+        public string GetServiceName(string interfaceName, TunnelBackend backend) =>
+            backend == TunnelBackend.AmneziaWG
+                ? $"{AmneziaWgServicePrefix}{interfaceName}"
+                : $"{WireGuardServicePrefix}{interfaceName}";
 
         private static string? RunWgWithTimeout(string wgExePath, string arguments, int timeoutMs = 3000)
         {
@@ -333,20 +553,42 @@ namespace WireFox.Services
                 }
             }
 
-            // 2. Also check running WireGuard NT tunnel services in SCM
+            if (!string.IsNullOrEmpty(_awgExePath))
+            {
+                try
+                {
+                    string? output = RunWgWithTimeout(_awgExePath, "show interfaces", 3000);
+                    if (!string.IsNullOrWhiteSpace(output))
+                    {
+                        var names = output.Split(new[] { ' ', '\r', '\n', '\t' }, StringSplitOptions.RemoveEmptyEntries);
+                        foreach (var n in names)
+                        {
+                            string trimmed = n.Trim();
+                            if (IsValidInterfaceName(trimmed))
+                            {
+                                active.Add(trimmed);
+                            }
+                        }
+                    }
+                }
+                catch (Exception ex)
+                {
+                    LoggingService.Instance.Error("WireGuardCli", "GetActiveInterfaceNames (awg.exe) failed", ex);
+                }
+            }
+
+            // 2. Also check running WireGuard / AmneziaWG tunnel services in SCM
             try
             {
                 var services = ServiceController.GetServices();
                 foreach (var s in services)
                 {
-                    if (s.ServiceName.StartsWith("WireGuardTunnel$", StringComparison.OrdinalIgnoreCase) &&
-                        s.Status == ServiceControllerStatus.Running)
+                    if (s.Status != ServiceControllerStatus.Running) continue;
+
+                    string? tunnelName = ExtractTunnelNameFromService(s.ServiceName);
+                    if (tunnelName != null && IsValidInterfaceName(tunnelName))
                     {
-                        string tunnelName = s.ServiceName.Substring("WireGuardTunnel$".Length);
-                        if (IsValidInterfaceName(tunnelName))
-                        {
-                            active.Add(tunnelName);
-                        }
+                        active.Add(tunnelName);
                     }
                 }
             }
@@ -360,6 +602,7 @@ namespace WireFox.Services
                 {
                     if (ni.OperationalStatus == OperationalStatus.Up &&
                         (ni.Description.Contains("WireGuard", StringComparison.OrdinalIgnoreCase) ||
+                         ni.Description.Contains("AmneziaWG", StringComparison.OrdinalIgnoreCase) ||
                          ni.Description.Contains("Wintun", StringComparison.OrdinalIgnoreCase)))
                     {
                         if (IsValidInterfaceName(ni.Name))
@@ -372,6 +615,19 @@ namespace WireFox.Services
             catch { }
 
             return active.ToList();
+        }
+
+        private static string? ExtractTunnelNameFromService(string serviceName)
+        {
+            if (serviceName.StartsWith(WireGuardServicePrefix, StringComparison.OrdinalIgnoreCase))
+            {
+                return serviceName.Substring(WireGuardServicePrefix.Length);
+            }
+            if (serviceName.StartsWith(AmneziaWgServicePrefix, StringComparison.OrdinalIgnoreCase))
+            {
+                return serviceName.Substring(AmneziaWgServicePrefix.Length);
+            }
+            return null;
         }
 
         /// <summary>
@@ -390,19 +646,16 @@ namespace WireFox.Services
                 }
             }
 
-            // 2. Running or installed tunnel services
+            // 2. Running or installed tunnel services (WireGuard & AmneziaWG)
             try
             {
                 var services = ServiceController.GetServices();
                 foreach (var s in services)
                 {
-                    if (s.ServiceName.StartsWith("WireGuardTunnel$", StringComparison.OrdinalIgnoreCase))
+                    string? name = ExtractTunnelNameFromService(s.ServiceName);
+                    if (name != null && IsValidInterfaceName(name))
                     {
-                        string name = s.ServiceName.Substring("WireGuardTunnel$".Length);
-                        if (IsValidInterfaceName(name))
-                        {
-                            tunnels.Add(name);
-                        }
+                        tunnels.Add(name);
                     }
                 }
             }
@@ -445,46 +698,46 @@ namespace WireFox.Services
                 catch { }
             }
 
-            // 4. Check DPAPI configs if accessible
-            try
+            // 4. Check DPAPI configs if accessible (WireGuard & AmneziaWG)
+            string[] dpapiDirs = IsAmneziaWgInstalled
+                ? new[] { WireGuardDpapiDir, AmneziaWgDpapiDir }
+                : new[] { WireGuardDpapiDir };
+
+            foreach (var configDir in dpapiDirs)
             {
-                string configDir = @"C:\Program Files\WireGuard\Data\Configurations";
-                if (Directory.Exists(configDir))
+                try
                 {
-                    foreach (var file in Directory.GetFiles(configDir, "*.conf.dpapi"))
+                    if (Directory.Exists(configDir))
                     {
-                        string name = Path.GetFileNameWithoutExtension(file);
-                        if (name.EndsWith(".conf", StringComparison.OrdinalIgnoreCase))
+                        foreach (var file in Directory.GetFiles(configDir, "*.conf.dpapi"))
                         {
-                            name = Path.GetFileNameWithoutExtension(name);
-                        }
-                        if (IsValidInterfaceName(name))
-                        {
-                            tunnels.Add(name);
+                            string name = Path.GetFileNameWithoutExtension(file);
+                            if (name.EndsWith(".conf", StringComparison.OrdinalIgnoreCase))
+                            {
+                                name = Path.GetFileNameWithoutExtension(name);
+                            }
+                            if (IsValidInterfaceName(name))
+                            {
+                                tunnels.Add(name);
+                            }
                         }
                     }
                 }
+                catch { }
             }
-            catch { }
 
             LoggingService.Instance.Debug("WireGuardCli", $"Discovered tunnels: {string.Join(", ", tunnels)}");
             return tunnels.ToList();
         }
 
-        public string? ResolveConfigPath(string interfaceName, string? suggestedPath = null)
+        private static string? ResolvePlaintextConfigPath(string interfaceName)
         {
-            if (!string.IsNullOrEmpty(suggestedPath) && File.Exists(suggestedPath))
-            {
-                return suggestedPath;
-            }
-
             var candidatePaths = new List<string>
             {
                 Path.Combine(AppDomain.CurrentDomain.BaseDirectory, $"{interfaceName}.conf"),
                 Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "Downloads", $"{interfaceName}.conf"),
                 Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Desktop), $"{interfaceName}.conf"),
-                Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments), $"{interfaceName}.conf"),
-                $@"C:\Program Files\WireGuard\Data\Configurations\{interfaceName}.conf.dpapi"
+                Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments), $"{interfaceName}.conf")
             };
 
             foreach (var path in candidatePaths)
@@ -496,7 +749,6 @@ namespace WireFox.Services
                 catch { }
             }
 
-            // Search Downloads for case-insensitive match or contains
             try
             {
                 string dlFolder = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "Downloads");
@@ -508,6 +760,46 @@ namespace WireFox.Services
                 }
             }
             catch { }
+
+            return null;
+        }
+
+        public string? ResolveConfigPath(string interfaceName, string? suggestedPath = null, TunnelBackend? preferredBackend = null)
+        {
+            if (!string.IsNullOrEmpty(suggestedPath) && File.Exists(suggestedPath))
+            {
+                return suggestedPath;
+            }
+
+            string? plaintext = ResolvePlaintextConfigPath(interfaceName);
+            if (!string.IsNullOrEmpty(plaintext))
+            {
+                return plaintext;
+            }
+
+            var dpapiCandidates = new List<string>();
+            if (preferredBackend == TunnelBackend.AmneziaWG)
+            {
+                dpapiCandidates.Add(Path.Combine(AmneziaWgDpapiDir, $"{interfaceName}.conf.dpapi"));
+                dpapiCandidates.Add(Path.Combine(WireGuardDpapiDir, $"{interfaceName}.conf.dpapi"));
+            }
+            else
+            {
+                dpapiCandidates.Add(Path.Combine(WireGuardDpapiDir, $"{interfaceName}.conf.dpapi"));
+                if (IsAmneziaWgInstalled)
+                {
+                    dpapiCandidates.Add(Path.Combine(AmneziaWgDpapiDir, $"{interfaceName}.conf.dpapi"));
+                }
+            }
+
+            foreach (var path in dpapiCandidates)
+            {
+                try
+                {
+                    if (File.Exists(path)) return path;
+                }
+                catch { }
+            }
 
             return null;
         }
@@ -561,15 +853,36 @@ namespace WireFox.Services
                 {
                     try
                     {
-                        string serviceName = GetServiceName(interfaceName);
-                        LoggingService.Instance.Info("WireGuardCli", $"Attempting to start tunnel '{interfaceName}' (Service: {serviceName})...");
-                        
-                        // 1. Check if service already exists
+                        var backend = ResolveBackend(interfaceName, configPath);
+                        string serviceName = GetServiceName(interfaceName, backend);
+                        LoggingService.Instance.Info("WireGuardCli", $"Attempting to start tunnel '{interfaceName}' (Backend: {backend}, Service: {serviceName})...");
+
+                        // 0. Enforce single-installed-tunnel invariant (matches official WireGuard GUI):
+                        // Uninstall any OTHER WireGuardTunnel$ / AmneziaWGTunnel$ services so conflicting
+                        // Automatic-start services can never collide or deadlock WireGuardNT in StartPending.
                         ServiceController? existingService = null;
                         try
                         {
                             var services = ServiceController.GetServices();
-                            existingService = services.FirstOrDefault(s => string.Equals(s.ServiceName, serviceName, StringComparison.OrdinalIgnoreCase));
+                            var otherTunnelServices = services
+                                .Where(s => ExtractTunnelNameFromService(s.ServiceName) != null &&
+                                            !string.Equals(s.ServiceName, serviceName, StringComparison.OrdinalIgnoreCase))
+                                .ToList();
+
+                            foreach (var other in otherTunnelServices)
+                            {
+                                using (other)
+                                {
+                                    LoggingService.Instance.Info("WireGuardCli",
+                                        $"Uninstalling conflicting tunnel service '{other.ServiceName}' before starting '{serviceName}'...");
+                                    UninstallTunnelServiceCore(other.ServiceName);
+                                }
+                            }
+
+                            // Re-query target service after any uninstalls
+                            existingService = otherTunnelServices.Count > 0
+                                ? ServiceController.GetServices().FirstOrDefault(s => string.Equals(s.ServiceName, serviceName, StringComparison.OrdinalIgnoreCase))
+                                : services.FirstOrDefault(s => string.Equals(s.ServiceName, serviceName, StringComparison.OrdinalIgnoreCase));
                         }
                         catch (Exception ex)
                         {
@@ -646,9 +959,10 @@ namespace WireFox.Services
                         }
 
                         // 2. Service does not exist yet; find configuration file to install it
-                        if (!string.IsNullOrEmpty(_wireguardExePath))
+                        string? managerExe = backend == TunnelBackend.AmneziaWG ? _amneziaWgExePath : _wireguardExePath;
+                        if (!string.IsNullOrEmpty(managerExe))
                         {
-                            string? targetConfig = ResolveConfigPath(interfaceName, configPath);
+                            string? targetConfig = ResolveConfigPath(interfaceName, configPath, backend);
 
                             if (string.IsNullOrEmpty(targetConfig) || !File.Exists(targetConfig))
                             {
@@ -658,11 +972,11 @@ namespace WireFox.Services
                             }
 
                             LoggingService.Instance.Info("WireGuardCli", 
-                                $"Installing tunnel service using '{targetConfig}'...");
+                                $"Installing {backend} tunnel service using '{targetConfig}'...");
 
                             var psi = new ProcessStartInfo
                             {
-                                FileName = _wireguardExePath,
+                                FileName = managerExe,
                                 Arguments = $"/installtunnelservice \"{targetConfig}\"",
                                 UseShellExecute = false,
                                 CreateNoWindow = true
@@ -673,7 +987,7 @@ namespace WireFox.Services
                             bool running = IsTunnelServiceRunning(interfaceName);
                             if (running)
                             {
-                                LoggingService.Instance.Success("WireGuardCli", $"Tunnel '{interfaceName}' installed and running.");
+                                LoggingService.Instance.Success("WireGuardCli", $"Tunnel '{interfaceName}' ({backend}) installed and running.");
                             }
                             else
                             {
@@ -681,12 +995,107 @@ namespace WireFox.Services
                             }
                             return running;
                         }
+                        else
+                        {
+                            LoggingService.Instance.Error("WireGuardCli",
+                                $"Required executable for {backend} backend was not found; cannot install tunnel '{interfaceName}'.");
+                        }
                     }
                     catch (Exception ex)
                     {
                         LoggingService.Instance.Error("WireGuardCli", $"StartTunnel failed for '{interfaceName}'", ex);
                     }
                     return false;
+                });
+            }
+            finally
+            {
+                _tunnelOperationLock.Release();
+            }
+        }
+
+        private void UninstallTunnelServiceCore(string serviceName)
+        {
+            string? tunnelName = ExtractTunnelNameFromService(serviceName);
+            bool isAwg = serviceName.StartsWith(AmneziaWgServicePrefix, StringComparison.OrdinalIgnoreCase);
+            string? managerExe = isAwg ? _amneziaWgExePath : _wireguardExePath;
+
+            if (!string.IsNullOrEmpty(managerExe) && !string.IsNullOrEmpty(tunnelName))
+            {
+                try
+                {
+                    var psi = new ProcessStartInfo
+                    {
+                        FileName = managerExe,
+                        Arguments = $"/uninstalltunnelservice \"{tunnelName}\"",
+                        UseShellExecute = false,
+                        CreateNoWindow = true
+                    };
+                    using var proc = Process.Start(psi);
+                    proc?.WaitForExit(8000);
+                }
+                catch (Exception ex)
+                {
+                    LoggingService.Instance.Debug("WireGuardCli", $"/uninstalltunnelservice failed for '{tunnelName}': {ex.Message}");
+                }
+            }
+
+            // Fallback cleanup if the service entry is still present in SCM
+            try
+            {
+                bool stillExists = ServiceController.GetServices()
+                    .Any(s => string.Equals(s.ServiceName, serviceName, StringComparison.OrdinalIgnoreCase));
+                if (stillExists)
+                {
+                    ForceKillServiceProcess(serviceName);
+                    var psi = new ProcessStartInfo
+                    {
+                        FileName = "sc.exe",
+                        Arguments = $"delete \"{serviceName}\"",
+                        UseShellExecute = false,
+                        CreateNoWindow = true
+                    };
+                    using var proc = Process.Start(psi);
+                    proc?.WaitForExit(3000);
+                }
+            }
+            catch { }
+        }
+
+        public async Task<int> UninstallAllTunnelServicesAsync()
+        {
+            await _tunnelOperationLock.WaitAsync();
+            try
+            {
+                return await Task.Run(() =>
+                {
+                    int removed = 0;
+                    try
+                    {
+                        LoggingService.Instance.Warning("WireGuardCli", "Troubleshooting reset: uninstalling all WireGuard/AmneziaWG tunnel services...");
+                        var services = ServiceController.GetServices();
+                        var tunnelServices = services
+                            .Where(s => ExtractTunnelNameFromService(s.ServiceName) != null)
+                            .ToList();
+
+                        foreach (var svc in tunnelServices)
+                        {
+                            using (svc)
+                            {
+                                LoggingService.Instance.Info("WireGuardCli", $"Uninstalling tunnel service '{svc.ServiceName}'...");
+                                UninstallTunnelServiceCore(svc.ServiceName);
+                                removed++;
+                            }
+                        }
+
+                        FlushDnsCache();
+                        LoggingService.Instance.Success("WireGuardCli", $"Tunnel service reset complete ({removed} service(s) uninstalled).");
+                    }
+                    catch (Exception ex)
+                    {
+                        LoggingService.Instance.Error("WireGuardCli", "UninstallAllTunnelServicesAsync failed", ex);
+                    }
+                    return removed;
                 });
             }
             finally
@@ -706,19 +1115,33 @@ namespace WireFox.Services
                 {
                     try
                     {
-                        string serviceName = GetServiceName(interfaceName);
-                        LoggingService.Instance.Info("WireGuardCli", $"Attempting to stop tunnel '{interfaceName}' (Service: {serviceName})...");
-                        
+                        string configuredService = GetServiceName(interfaceName);
                         ServiceController? existingService = null;
+                        string serviceName = configuredService;
                         try
                         {
                             var services = ServiceController.GetServices();
-                            existingService = services.FirstOrDefault(s => string.Equals(s.ServiceName, serviceName, StringComparison.OrdinalIgnoreCase));
+                            existingService = services.FirstOrDefault(s => string.Equals(s.ServiceName, configuredService, StringComparison.OrdinalIgnoreCase));
+                            if (existingService == null)
+                            {
+                                // Fallback: if the user just switched backends (WireGuard <-> AmneziaWG),
+                                // locate the currently installed opposite-backend service for this tunnel.
+                                string altService = configuredService.StartsWith(AmneziaWgServicePrefix, StringComparison.OrdinalIgnoreCase)
+                                    ? $"{WireGuardServicePrefix}{interfaceName}"
+                                    : $"{AmneziaWgServicePrefix}{interfaceName}";
+                                existingService = services.FirstOrDefault(s => string.Equals(s.ServiceName, altService, StringComparison.OrdinalIgnoreCase));
+                                if (existingService != null)
+                                {
+                                    serviceName = existingService.ServiceName;
+                                }
+                            }
                         }
                         catch (Exception ex)
                         {
                             LoggingService.Instance.Debug("WireGuardCli", $"Service lookup exception: {ex.Message}");
                         }
+
+                        LoggingService.Instance.Info("WireGuardCli", $"Attempting to stop tunnel '{interfaceName}' (Service: {serviceName})...");
 
                         if (existingService == null)
                         {
@@ -852,27 +1275,32 @@ namespace WireFox.Services
             {
                 try
                 {
-                    string serviceName = GetServiceName(interfaceName);
-                    LoggingService.Instance.Warning("WireGuardCli", $"ForceStopTunnelAsync invoked for '{interfaceName}' (Service: {serviceName})");
-                    
-                    ForceKillServiceProcess(serviceName);
-
                     var services = System.ServiceProcess.ServiceController.GetServices();
-                    if (services.Any(s => s.ServiceName.Equals(serviceName, StringComparison.OrdinalIgnoreCase)))
+                    string configuredService = GetServiceName(interfaceName);
+                    string altService = configuredService.StartsWith(AmneziaWgServicePrefix, StringComparison.OrdinalIgnoreCase)
+                        ? $"{WireGuardServicePrefix}{interfaceName}"
+                        : $"{AmneziaWgServicePrefix}{interfaceName}";
+
+                    var matchingServices = services
+                        .Where(s => s.ServiceName.Equals(configuredService, StringComparison.OrdinalIgnoreCase) ||
+                                    s.ServiceName.Equals(altService, StringComparison.OrdinalIgnoreCase))
+                        .ToList();
+
+                    if (matchingServices.Count == 0)
                     {
-                        try
+                        LoggingService.Instance.Warning("WireGuardCli", $"ForceStopTunnelAsync invoked for '{interfaceName}' (Service: {configuredService})");
+                        ForceKillServiceProcess(configuredService);
+                    }
+                    else
+                    {
+                        foreach (var svc in matchingServices)
                         {
-                            var psi = new ProcessStartInfo
+                            using (svc)
                             {
-                                FileName = "sc.exe",
-                                Arguments = $"delete \"{serviceName}\"",
-                                UseShellExecute = false,
-                                CreateNoWindow = true
-                            };
-                            using var proc = Process.Start(psi);
-                            proc?.WaitForExit(3000);
+                                LoggingService.Instance.Warning("WireGuardCli", $"ForceStopTunnelAsync invoked for '{interfaceName}' (Service: {svc.ServiceName})");
+                                UninstallTunnelServiceCore(svc.ServiceName);
+                            }
                         }
-                        catch { }
                     }
 
                     FlushDnsCache();
@@ -892,22 +1320,25 @@ namespace WireFox.Services
             {
                 try
                 {
-                    LoggingService.Instance.Info("WireGuardCli", "Executing StopAllTunnelsAsync for all WireGuard tunnels (Hard Reset)...");
+                    LoggingService.Instance.Info("WireGuardCli", "Executing StopAllTunnelsAsync for all WireGuard/AmneziaWG tunnels (Hard Reset)...");
                     var services = ServiceController.GetServices();
-                    var wgServices = services.Where(s => s.ServiceName.StartsWith("WireGuardTunnel$", StringComparison.OrdinalIgnoreCase)).ToList();
+                    var tunnelServices = services.Where(s => ExtractTunnelNameFromService(s.ServiceName) != null).ToList();
 
-                    foreach (var s in wgServices)
+                    foreach (var s in tunnelServices)
                     {
                         try
                         {
-                            string interfaceName = s.ServiceName.Substring("WireGuardTunnel$".Length);
-                            LoggingService.Instance.Warning("WireGuardCli", $"Hard stopping '{interfaceName}'...");
-                            ForceStopTunnelAsync(interfaceName).GetAwaiter().GetResult();
+                            string? interfaceName = ExtractTunnelNameFromService(s.ServiceName);
+                            if (interfaceName != null)
+                            {
+                                LoggingService.Instance.Warning("WireGuardCli", $"Hard stopping '{interfaceName}' ({s.ServiceName})...");
+                                ForceStopTunnelAsync(interfaceName).GetAwaiter().GetResult();
+                            }
                         }
                         catch { }
                     }
 
-                    // Sweep any lingering wireguard service processes globally
+                    // Sweep any lingering wireguard / amneziawg service processes globally
                     try
                     {
                         var psi = new ProcessStartInfo
@@ -929,6 +1360,27 @@ namespace WireFox.Services
                             CreateNoWindow = true
                         });
                         tkUi?.WaitForExit(3000);
+
+                        if (IsAmneziaWgInstalled)
+                        {
+                            using var tkAwgSvc = Process.Start(new ProcessStartInfo
+                            {
+                                FileName = "taskkill",
+                                Arguments = "/F /FI \"SERVICES eq AmneziaWGTunnel*\"",
+                                UseShellExecute = false,
+                                CreateNoWindow = true
+                            });
+                            tkAwgSvc?.WaitForExit(3000);
+
+                            using var tkAwgUi = Process.Start(new ProcessStartInfo
+                            {
+                                FileName = "taskkill",
+                                Arguments = killWireguardUi ? "/F /IM amneziawg.exe /IM awg.exe" : "/F /IM awg.exe",
+                                UseShellExecute = false,
+                                CreateNoWindow = true
+                            });
+                            tkAwgUi?.WaitForExit(3000);
+                        }
                     }
                     catch { }
 
@@ -945,13 +1397,16 @@ namespace WireFox.Services
 
         public async Task<WireGuardTunnelInfo> GetTunnelDetailsAsync(string interfaceName)
         {
+            var backend = ResolveBackend(interfaceName);
             var info = new WireGuardTunnelInfo
             {
                 InterfaceName = interfaceName,
+                Backend = backend,
                 IsActive = IsTunnelServiceRunning(interfaceName)
             };
 
-            if (string.IsNullOrEmpty(_wgExePath) || !IsValidInterfaceName(interfaceName) || !info.IsActive)
+            string? cliExe = backend == TunnelBackend.AmneziaWG ? _awgExePath : _wgExePath;
+            if (string.IsNullOrEmpty(cliExe) || !IsValidInterfaceName(interfaceName) || !info.IsActive)
             {
                 return info;
             }
@@ -960,7 +1415,7 @@ namespace WireFox.Services
             {
                 try
                 {
-                    string? output = RunWgWithTimeout(_wgExePath, $"show \"{interfaceName}\" dump", 3000);
+                    string? output = RunWgWithTimeout(cliExe, $"show \"{interfaceName}\" dump", 3000);
                     if (!string.IsNullOrWhiteSpace(output))
                     {
                         var lines = output.Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries);
@@ -1001,10 +1456,13 @@ namespace WireFox.Services
 
         public async Task<bool> SetSplitTunnelAllowedIpsAsync(string interfaceName, string allowedIps)
         {
-            if (string.IsNullOrEmpty(_wgExePath) || !IsValidInterfaceName(interfaceName) || 
+            var backend = ResolveBackend(interfaceName);
+            string? cliExe = backend == TunnelBackend.AmneziaWG ? _awgExePath : _wgExePath;
+
+            if (string.IsNullOrEmpty(cliExe) || !IsValidInterfaceName(interfaceName) || 
                 string.IsNullOrWhiteSpace(allowedIps) || !AllowedIpsRegex.IsMatch(allowedIps))
             {
-                LoggingService.Instance.Warning("WireGuardCli", $"SetSplitTunnelAllowedIps invalid arguments: Interface='{interfaceName}', AllowedIPs='{allowedIps}'");
+                LoggingService.Instance.Warning("WireGuardCli", $"SetSplitTunnelAllowedIps invalid arguments: Interface='{interfaceName}', Backend='{backend}', AllowedIPs='{allowedIps}'");
                 return false;
             }
 
@@ -1012,7 +1470,7 @@ namespace WireFox.Services
             {
                 try
                 {
-                    string? peersOutput = RunWgWithTimeout(_wgExePath, $"show \"{interfaceName}\" peers", 3000);
+                    string? peersOutput = RunWgWithTimeout(cliExe, $"show \"{interfaceName}\" peers", 3000);
                     string peerKey = peersOutput?
                         .Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries)
                         .FirstOrDefault()?.Trim() ?? string.Empty;
@@ -1021,7 +1479,7 @@ namespace WireFox.Services
 
                     var setPsi = new ProcessStartInfo
                     {
-                        FileName = _wgExePath,
+                        FileName = cliExe,
                         Arguments = $"set \"{interfaceName}\" peer \"{peerKey}\" allowed-ips {allowedIps}",
                         RedirectStandardOutput = true,
                         RedirectStandardError = true,

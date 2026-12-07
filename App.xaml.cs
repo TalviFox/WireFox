@@ -215,6 +215,9 @@ namespace WireFox
             // Self-healing: Synchronize Windows Installed Apps DisplayVersion if registered
             SyncInstalledAppsDisplayVersion();
 
+            // Belt-and-suspenders WFP Kill Switch startup sanity sweeper
+            WfpKillSwitchService.Instance.RunStartupSanitySweep();
+
             // Portable Mode Check (Prompt on launch outside Program Files)
             if (!isRunningFromProgramFiles)
             {
@@ -379,6 +382,7 @@ namespace WireFox
 
         protected override void OnExit(ExitEventArgs e)
         {
+            WfpKillSwitchService.Instance.Disengage();
             WatchdogService.Instance.Stop();
             ReleaseSingleInstanceResources();
             base.OnExit(e);

@@ -25,3 +25,6 @@ ehthumbs.db
 Desktop.ini
 $RECYCLE.BIN/
 .DS_Store
+
+# Agent / IDE configurations
+.agents/

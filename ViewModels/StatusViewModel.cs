@@ -343,6 +343,7 @@ namespace WireFox.ViewModels
             WatchdogService.Instance.SessionTimeRemainingUpdated += OnSessionTimerUpdated;
             NetworkMonitorService.Instance.NetworkSettled += OnNetworkSettled;
             ConfigManager.Instance.ConfigChanged += OnConfigChanged;
+            WfpKillSwitchService.Instance.KillSwitchStateChanged += OnKillSwitchStateChanged;
 
             // Initial UI state
             ActiveTunnelName = ConfigManager.Instance.Config.WireGuardInterface;
@@ -374,9 +375,27 @@ namespace WireFox.ViewModels
             _dispatcher.InvokeAsync(() => UpdateStatus(status));
         }
 
+        private void OnKillSwitchStateChanged(bool engaged)
+        {
+            _dispatcher.InvokeAsync(() => UpdateStatus(WatchdogService.Instance.Status));
+        }
+
         private void UpdateStatus(TunnelStatus status)
         {
             var netState = NetworkMonitorService.Instance.CurrentState;
+            if (WfpKillSwitchService.Instance.IsEngaged)
+            {
+                StatusText = "Kill Switch Active (Traffic Blocked)";
+                StatusSymbol = SymbolRegular.ShieldError24;
+                StatusImage = _redSource;
+                IsTunnelActive = false;
+                IsSessionActive = false;
+                UpdateQuickActionButtons(status);
+                OnPropertyChanged(nameof(IsTunnelActive));
+                OnPropertyChanged(nameof(CanPause));
+                return;
+            }
+
             switch (status)
             {
                 case TunnelStatus.Connected:
@@ -423,6 +442,13 @@ namespace WireFox.ViewModels
                     IsTunnelActive = false;
                     IsSessionActive = false;
                     break;
+                case TunnelStatus.CaptivePortal:
+                    StatusText = "Captive Portal (Login Required)";
+                    StatusSymbol = SymbolRegular.Globe24;
+                    StatusImage = _orangeSource;
+                    IsTunnelActive = false;
+                    IsSessionActive = false;
+                    break;
                 case TunnelStatus.Disconnected:
                 default:
                     StatusText = "Disconnected";
@@ -456,13 +482,29 @@ namespace WireFox.ViewModels
             bool hasSplitTunnel = !string.IsNullOrWhiteSpace(profile.SplitTunnelAllowedIPs);
 
             // --- Button 1: Pause / Resume ---
-            if (status == TunnelStatus.Paused)
+            if (WfpKillSwitchService.Instance.IsEngaged)
+            {
+                PauseButtonText = "Disengage Kill Switch";
+                PauseButtonSymbol = SymbolRegular.Play24;
+                PauseButtonAppearance = ControlAppearance.Primary;
+                CanPauseAction = true;
+                PauseButtonToolTip = "Disengage ephemeral WFP kill switch and restore normal internet (15m pause)";
+            }
+            else if (status == TunnelStatus.Paused)
             {
                 PauseButtonText = "Resume VPN";
                 PauseButtonSymbol = SymbolRegular.Play24;
                 PauseButtonAppearance = ControlAppearance.Primary;
                 CanPauseAction = true;
                 PauseButtonToolTip = "Resume full WireGuard protection immediately";
+            }
+            else if (status == TunnelStatus.CaptivePortal)
+            {
+                PauseButtonText = "Connect VPN Now";
+                PauseButtonSymbol = SymbolRegular.Play24;
+                PauseButtonAppearance = ControlAppearance.Primary;
+                CanPauseAction = true;
+                PauseButtonToolTip = "Skip captive portal wait and start VPN immediately";
             }
             else if (status == TunnelStatus.Connected || status == TunnelStatus.SplitTunnel)
             {
@@ -588,7 +630,8 @@ namespace WireFox.ViewModels
         {
             try
             {
-                if (WatchdogService.Instance.Status == TunnelStatus.Paused)
+                if (WatchdogService.Instance.Status == TunnelStatus.Paused ||
+                    WatchdogService.Instance.Status == TunnelStatus.CaptivePortal)
                 {
                     await WatchdogService.Instance.RevertToFullTunnelAsync();
                 }

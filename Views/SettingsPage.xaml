@@ -156,6 +156,53 @@
                 </Grid>
             </ui:Card>
 
+            <!-- Tunnel Engine / Backend (visible when AmneziaWG is installed) -->
+            <ui:CardControl Padding="16" Margin="0,0,0,12"
+                            Visibility="{Binding ShowBackendSelector, Converter={StaticResource BoolToVisConverter}}">
+                <ui:CardControl.Header>
+                    <Grid Margin="0,0,16,0">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="Auto" />
+                            <ColumnDefinition Width="*" />
+                        </Grid.ColumnDefinitions>
+                        <ui:SymbolIcon Symbol="DeveloperBoard24" FontSize="20" Margin="0,0,12,0" VerticalAlignment="Center" Foreground="{DynamicResource TextFillColorSecondaryBrush}" />
+                        <StackPanel Grid.Column="1" VerticalAlignment="Center">
+                            <ui:TextBlock Text="Tunnel Engine (WireGuard / AmneziaWG)" FontWeight="SemiBold" FontSize="14" />
+                            <ui:TextBlock Text="Choose which client backend manages this tunnel when both WireGuard and AmneziaWG are installed." 
+                                          FontSize="12" Foreground="{DynamicResource TextFillColorSecondaryBrush}" Margin="0,2,0,0" TextWrapping="Wrap" />
+                        </StackPanel>
+                    </Grid>
+                </ui:CardControl.Header>
+                <ComboBox ItemsSource="{Binding TunnelBackends}" 
+                          SelectedItem="{Binding SelectedBackend}" 
+                          MinWidth="160"
+                          MinHeight="36"
+                          HorizontalAlignment="Right" />
+            </ui:CardControl>
+
+            <!-- Failure Remediation Policy -->
+            <ui:CardControl Padding="16" Margin="0,0,0,12">
+                <ui:CardControl.Header>
+                    <Grid Margin="0,0,16,0">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="Auto" />
+                            <ColumnDefinition Width="*" />
+                        </Grid.ColumnDefinitions>
+                        <ui:SymbolIcon Symbol="ShieldError24" FontSize="20" Margin="0,0,12,0" VerticalAlignment="Center" Foreground="{DynamicResource SystemAccentColorPrimaryBrush}" />
+                        <StackPanel Grid.Column="1" VerticalAlignment="Center">
+                            <ui:TextBlock Text="Tunnel Freeze / Lockup Action" FontWeight="SemiBold" FontSize="14" />
+                            <ui:TextBlock Text="What WireFox should do when a kernel driver freeze, handshake loss, or traffic blackhole is detected for this tunnel." 
+                                          FontSize="12" Foreground="{DynamicResource TextFillColorSecondaryBrush}" Margin="0,2,0,0" TextWrapping="Wrap" />
+                        </StackPanel>
+                    </Grid>
+                </ui:CardControl.Header>
+                <ComboBox ItemsSource="{Binding FailureActions}" 
+                          SelectedItem="{Binding ActionOnFailure}" 
+                          MinWidth="190"
+                          MinHeight="36"
+                          HorizontalAlignment="Right" />
+            </ui:CardControl>
+
             <!-- Handshake Timeout -->
             <ui:CardControl Padding="16" Margin="0,0,0,12">
                 <ui:CardControl.Header>
@@ -253,7 +300,7 @@
                 </StackPanel>
             </ui:CardControl>
 
-            <!-- Failure Remediation Policy -->
+            <!-- Captive Portal / Splash Page Detection -->
             <ui:CardControl Padding="16" Margin="0,0,0,18">
                 <ui:CardControl.Header>
                     <Grid Margin="0,0,16,0">
@@ -261,19 +308,15 @@
                             <ColumnDefinition Width="Auto" />
                             <ColumnDefinition Width="*" />
                         </Grid.ColumnDefinitions>
-                        <ui:SymbolIcon Symbol="ShieldError24" FontSize="20" Margin="0,0,12,0" VerticalAlignment="Center" Foreground="{DynamicResource SystemAccentColorPrimaryBrush}" />
+                        <ui:SymbolIcon Symbol="Globe24" FontSize="20" Margin="0,0,12,0" VerticalAlignment="Center" Foreground="{DynamicResource TextFillColorSecondaryBrush}" />
                         <StackPanel Grid.Column="1" VerticalAlignment="Center">
-                            <ui:TextBlock Text="Tunnel Freeze / Lockup Action" FontWeight="SemiBold" FontSize="14" />
-                            <ui:TextBlock Text="What WireFox should do when a kernel driver freeze, handshake loss, or traffic blackhole is detected." 
+                            <ui:TextBlock Text="Auto-Detect Captive Portals" FontWeight="SemiBold" FontSize="14" />
+                            <ui:TextBlock Text="Hold off starting VPN on hotel/airport Wi-Fi login splash pages and connect automatically once sign-in completes." 
                                           FontSize="12" Foreground="{DynamicResource TextFillColorSecondaryBrush}" Margin="0,2,0,0" TextWrapping="Wrap" />
                         </StackPanel>
                     </Grid>
                 </ui:CardControl.Header>
-                <ComboBox ItemsSource="{Binding FailureActions}" 
-                          SelectedItem="{Binding ActionOnFailure}" 
-                          MinWidth="190"
-                          MinHeight="36"
-                          HorizontalAlignment="Right" />
+                <ui:ToggleSwitch IsChecked="{Binding DetectCaptivePortals}" HorizontalAlignment="Right" />
             </ui:CardControl>
 
             <!-- Section 2: Preferences -->
