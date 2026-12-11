@@ -64,8 +64,10 @@ namespace WireFox.Services
         internal const uint FWP_MATCH_EQUAL = 0;
         internal const uint FWP_MATCH_FLAGS_ALL_SET = 7;
 
+        internal const byte IPPROTO_ICMP = 1;
         internal const byte IPPROTO_TCP = 6;
         internal const byte IPPROTO_UDP = 17;
+        internal const byte IPPROTO_ICMPV6 = 58;
 
         // Filter weights inside WireFox sublayer (higher wins)
         internal const byte WEIGHT_BLOCK_ALL = 1;
@@ -346,10 +348,11 @@ namespace WireFox.Services
                     AddUdpPortPermit(handle, FWPM_LAYER_ALE_AUTH_CONNECT_V4, 68, "WireFox KillSwitch Permit DHCPv4 Client", allocs);
                     AddUdpPortPermit(handle, FWPM_LAYER_ALE_AUTH_CONNECT_V6, 547, "WireFox KillSwitch Permit DHCPv6 Server", allocs);
 
-                    // 4. PERMIT Local Gateway (for WireFox ARP / reachability probes)
+                    // 4. PERMIT Local Gateway ICMP only (for WireFox reachability probes; blocks router DNS leaks on UDP/TCP 53)
                     if (TryParseIpAddress(gatewayIp, out var gwIp) && gwIp != null)
                     {
-                        AddRemoteIpPermit(handle, gwIp, null, "WireFox KillSwitch Permit Gateway", allocs);
+                        AddRemoteIpPermit(handle, gwIp, null, "WireFox KillSwitch Permit Gateway ICMP", allocs,
+                            GetGatewayPermitProtocol(gwIp.AddressFamily));
                     }
 
                     // 5. PERMIT VPN Endpoint IP + UDP Port (so WireGuard/AmneziaWG can still re-handshake)
@@ -658,7 +661,12 @@ namespace WireFox.Services
             AddFilterChecked(handle, layer, WireFoxSubLayerKey, FWP_ACTION_PERMIT, WEIGHT_PERMIT_CARVEOUT, name, conds, allocs);
         }
 
-        private static void AddRemoteIpPermit(IntPtr handle, IPAddress ip, ushort? udpPort, string name, List<IntPtr> allocs)
+        internal static byte GetGatewayPermitProtocol(AddressFamily family)
+        {
+            return family == AddressFamily.InterNetworkV6 ? IPPROTO_ICMPV6 : IPPROTO_ICMP;
+        }
+
+        private static void AddRemoteIpPermit(IntPtr handle, IPAddress ip, ushort? udpPort, string name, List<IntPtr> allocs, byte? ipProtocol = null)
         {
             var condList = new List<FWPM_FILTER_CONDITION0>();
             Guid layer;
@@ -703,6 +711,15 @@ namespace WireFox.Services
                     fieldKey = FWPM_CONDITION_IP_REMOTE_PORT,
                     matchType = FWP_MATCH_EQUAL,
                     conditionValue = new FWP_VALUE0 { type = FWP_DATA_UINT16, uint16 = udpPort.Value }
+                });
+            }
+            else if (ipProtocol.HasValue)
+            {
+                condList.Add(new FWPM_FILTER_CONDITION0
+                {
+                    fieldKey = FWPM_CONDITION_IP_PROTOCOL,
+                    matchType = FWP_MATCH_EQUAL,
+                    conditionValue = new FWP_VALUE0 { type = FWP_DATA_UINT8, uint8 = ipProtocol.Value }
                 });
             }
 

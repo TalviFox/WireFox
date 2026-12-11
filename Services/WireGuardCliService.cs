@@ -515,7 +515,7 @@ namespace WireFox.Services
             if (!proc.WaitForExit(timeoutMs))
             {
                 try { proc.Kill(true); } catch { }
-                LoggingService.Instance.Warning("WireGuardCli", $"wg.exe timed out after {timeoutMs}ms (args: {arguments}); terminated hung process.");
+                LoggingService.Instance.Warning("WireGuardCli", $"{Path.GetFileName(wgExePath)} timed out after {timeoutMs}ms (args: {arguments}); terminated hung process.");
                 return null;
             }
 
@@ -809,20 +809,43 @@ namespace WireFox.Services
             if (string.IsNullOrWhiteSpace(interfaceName)) return false;
 
             // Check Windows service directly first (fastest, targeted SCM query, 0 subprocess churn)
+            string configuredService = GetServiceName(interfaceName);
+            bool sawStoppedService = false;
             try
             {
-                string serviceName = GetServiceName(interfaceName);
-                using var sc = new ServiceController(serviceName);
+                using var sc = new ServiceController(configuredService);
                 if (sc.Status == ServiceControllerStatus.Running || sc.Status == ServiceControllerStatus.StartPending)
                 {
                     return true;
                 }
                 if (sc.Status == ServiceControllerStatus.Stopped || sc.Status == ServiceControllerStatus.StopPending)
                 {
-                    return false;
+                    sawStoppedService = true;
                 }
             }
             catch { }
+
+            // If AmneziaWG is installed, also check the opposite backend's service in case the user just switched engines
+            if (IsAmneziaWgInstalled)
+            {
+                string altService = configuredService.StartsWith(AmneziaWgServicePrefix, StringComparison.OrdinalIgnoreCase)
+                    ? $"{WireGuardServicePrefix}{interfaceName}"
+                    : $"{AmneziaWgServicePrefix}{interfaceName}";
+                try
+                {
+                    using var altSc = new ServiceController(altService);
+                    if (altSc.Status == ServiceControllerStatus.Running || altSc.Status == ServiceControllerStatus.StartPending)
+                    {
+                        return true;
+                    }
+                }
+                catch { }
+            }
+
+            if (sawStoppedService)
+            {
+                return false;
+            }
 
             // Check active kernel interface fallback only if SCM check failed/unavailable
             try
@@ -1248,6 +1271,11 @@ namespace WireFox.Services
 
                             ForceKillServiceProcess(serviceName);
                         }
+                        else if (existingService != null)
+                        {
+                            // Prevent Windows SCM from auto-starting a stopped/paused/bypassed tunnel on boot
+                            SetServiceStartTypeManual(serviceName);
+                        }
 
                         FlushDnsCache();
                         bool stopped = !IsTunnelServiceRunning(interfaceName);
@@ -1264,6 +1292,29 @@ namespace WireFox.Services
             finally
             {
                 _tunnelOperationLock.Release();
+            }
+        }
+
+        private static void SetServiceStartTypeManual(string serviceName)
+        {
+            try
+            {
+                var psi = new ProcessStartInfo
+                {
+                    FileName = "sc.exe",
+                    Arguments = $"config \"{serviceName}\" start= demand",
+                    UseShellExecute = false,
+                    CreateNoWindow = true
+                };
+                using var proc = Process.Start(psi);
+                if (proc != null && proc.WaitForExit(3000) && proc.ExitCode == 0)
+                {
+                    LoggingService.Instance.Debug("WireGuardCli", $"Set service '{serviceName}' StartType to Manual (demand).");
+                }
+            }
+            catch (Exception ex)
+            {
+                LoggingService.Instance.Debug("WireGuardCli", $"Failed to set Manual StartType for '{serviceName}': {ex.Message}");
             }
         }
 

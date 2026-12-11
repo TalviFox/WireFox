@@ -23,13 +23,15 @@ namespace WireFox.Services
             Unreachable
         }
 
+        internal static readonly TimeSpan DefaultProbeTimeout = TimeSpan.FromSeconds(4);
+
         private static readonly HttpClient _httpClient = new(new SocketsHttpHandler
         {
             AllowAutoRedirect = false,
             PooledConnectionLifetime = TimeSpan.FromMinutes(2)
         })
         {
-            Timeout = TimeSpan.FromSeconds(2)
+            Timeout = DefaultProbeTimeout
         };
         private readonly System.Timers.Timer _periodicTimer;
         private readonly object _lock = new();
@@ -496,7 +498,7 @@ namespace WireFox.Services
             // 1. Primary probe: Google's lightweight 204 endpoint (strictly no redirects)
             try
             {
-                using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(2));
+                using var cts = new CancellationTokenSource(DefaultProbeTimeout);
                 using var response = await httpClient.GetAsync(primaryUrl, cts.Token);
 
                 if (response.StatusCode == HttpStatusCode.NoContent)
@@ -531,7 +533,7 @@ namespace WireFox.Services
             // 2. Secondary probe: Microsoft NCSI text check (exact body match; immune to spoofed DNS/HTML)
             try
             {
-                using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(2));
+                using var cts = new CancellationTokenSource(DefaultProbeTimeout);
                 using var response = await httpClient.GetAsync(secondaryUrl, cts.Token);
 
                 int code = (int)response.StatusCode;
@@ -579,6 +581,14 @@ namespace WireFox.Services
             return "http://neverssl.com";
         }
 
+        internal static int GetFailureThreshold(bool handshakeStale, bool flowBlackholed)
+        {
+            // Fast reaction (2 ticks, ~16s) when WireGuard/AmneziaWG itself is stale or blackholed.
+            // Higher tolerance (4 ticks, ~32s) for HTTP-only probe timeouts so brief cellular/hotspot
+            // latency spikes don't unnecessarily slam the WFP Kill Switch or restart a healthy tunnel.
+            return (handshakeStale || flowBlackholed) ? 2 : 4;
+        }
+
         private async Task<bool> CheckInternetHealthAsync()
         {
             var (state, _) = await ProbeConnectivityAsync();
@@ -606,8 +616,9 @@ namespace WireFox.Services
                 return;
             }
 
-            // Allow initial 25-second grace period after starting
-            if (_tunnelStartedUtc.HasValue && (DateTime.UtcNow - _tunnelStartedUtc.Value).TotalSeconds < 25)
+            // Allow initial grace period after starting (AmneziaWG adapter bring-up takes ~3-4.5s longer than WireGuard)
+            int startGraceSeconds = cli.ResolveBackend(targetInterface) == TunnelBackend.AmneziaWG ? 30 : 25;
+            if (_tunnelStartedUtc.HasValue && (DateTime.UtcNow - _tunnelStartedUtc.Value).TotalSeconds < startGraceSeconds)
             {
                 return;
             }
@@ -671,12 +682,13 @@ namespace WireFox.Services
 
             // Local router IS reachable, but tunnel traffic is blackholed / dead
             _consecutiveFailures++;
+            int requiredFailures = GetFailureThreshold(handshakeStale, flowBlackholed);
             LoggingService.Instance.Warning("WatchdogService", 
-                $"Tunnel degradation detected on '{targetInterface}' (Failures={_consecutiveFailures}, HandshakeStale={handshakeStale}, FlowBlackholed={flowBlackholed}, InternetHealthy={internetHealthy})");
+                $"Tunnel degradation detected on '{targetInterface}' (Failures={_consecutiveFailures}/{requiredFailures}, HandshakeStale={handshakeStale}, FlowBlackholed={flowBlackholed}, InternetHealthy={internetHealthy})");
 
-            if (_consecutiveFailures < 2)
+            if (_consecutiveFailures < requiredFailures)
             {
-                // Need 2 consecutive failed intervals (approx 16s) to avoid reacting to temporary glitches
+                // Require consecutive failed intervals to avoid reacting to temporary glitches
                 return;
             }
 
@@ -1103,8 +1115,16 @@ namespace WireFox.Services
                 await Task.Delay(500);
             }
 
-            // While tunnel is down, check whether a captive portal (e.g. expired hotel session) caused the blackout
+            // While tunnel is down, check whether the physical network is offline or behind a captive portal
             var netState = NetworkMonitorService.Instance.CurrentState;
+            if (string.IsNullOrEmpty(netState.GatewayIp))
+            {
+                LoggingService.Instance.Info("WatchdogService",
+                    $"Physical network '{netState.ConnectionType}' has no default gateway assigned; deferring restart of '{targetInterface}' until network comes online.");
+                SetStatus(TunnelStatus.Disconnected);
+                return;
+            }
+
             if (await TryDeferForCaptivePortalAsync(netState, config))
             {
                 return;
@@ -1116,7 +1136,8 @@ namespace WireFox.Services
             _restartTimestamps.Add(DateTime.UtcNow);
 
             await cli.StartTunnelAsync(targetInterface, profile.WireGuardConfigPath);
-            await Task.Delay(2000);
+            int settleDelayMs = cli.ResolveBackend(targetInterface) == TunnelBackend.AmneziaWG ? 3500 : 2000;
+            await Task.Delay(settleDelayMs);
             await RefreshStatusCoreAsync();
         }
 
@@ -1132,8 +1153,9 @@ namespace WireFox.Services
                 SetStatus(TunnelStatus.Disconnected);
                 await cli.StopAllTunnelsAsync(true);
                 await RefreshStatusCoreAsync();
-                NotificationService.Instance.ShowNotification("WireGuard Force Stopped", 
-                    "All WireGuard tunnels and kernel hooks were forcefully stopped. Normal network routing restored.");
+                string engineLabel = cli.IsAmneziaWgInstalled ? "VPN" : "WireGuard";
+                NotificationService.Instance.ShowNotification($"{engineLabel} Force Stopped", 
+                    $"All {engineLabel} tunnels and kernel hooks were forcefully stopped. Normal network routing restored.");
             }
             finally
             {

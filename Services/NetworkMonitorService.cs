@@ -417,6 +417,7 @@ namespace WireFox.Services
                 !ni.Description.Contains("VirtualBox", StringComparison.OrdinalIgnoreCase) &&
                 !ni.Description.Contains("VMware", StringComparison.OrdinalIgnoreCase) &&
                 !ni.Description.Contains("WireGuard", StringComparison.OrdinalIgnoreCase) &&
+                !ni.Description.Contains("AmneziaWG", StringComparison.OrdinalIgnoreCase) &&
                 !ni.Description.Contains("Wintun", StringComparison.OrdinalIgnoreCase) &&
                 !ni.Description.Contains("TAP-Windows", StringComparison.OrdinalIgnoreCase) &&
                 !ni.Description.Contains("Bluetooth", StringComparison.OrdinalIgnoreCase)

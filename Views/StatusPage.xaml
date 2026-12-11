@@ -195,7 +195,7 @@
                 <ui:CardControl.Header>
                     <StackPanel Margin="0,0,16,0">
                         <ui:TextBlock Text="Untrust this Network / Gateway" FontWeight="SemiBold" FontSize="14" />
-                        <ui:TextBlock Text="Remove active Wi-Fi and Gateway from trusted list and immediately re-engage WireGuard protection." 
+                        <ui:TextBlock Text="Remove active Wi-Fi and Gateway from trusted list and immediately re-engage VPN protection." 
                                       FontSize="12" Foreground="{DynamicResource TextFillColorSecondaryBrush}" Margin="0,2,0,0" TextWrapping="Wrap" />
                     </StackPanel>
                 </ui:CardControl.Header>

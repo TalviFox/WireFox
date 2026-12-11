@@ -77,14 +77,28 @@ if (-not $DryRun) {
     }
 }
 
-# 3. Locate .NET SDK
+# 3. Locate .NET SDK (pick the newest installed dotnet.exe between Program Files and LocalAppData)
 $dotnetPath = "dotnet"
-$localDotnet = "$env:LOCALAPPDATA\Microsoft\dotnet\dotnet.exe"
-if (Test-Path $localDotnet) {
-    $dotnetPath = $localDotnet
+$candidates = @(
+    "$env:ProgramFiles\dotnet\dotnet.exe",
+    "$env:LOCALAPPDATA\Microsoft\dotnet\dotnet.exe"
+) | Where-Object { Test-Path $_ }
+
+$bestVersion = [Version]"0.0.0"
+foreach ($cand in $candidates) {
+    try {
+        $verText = (& $cand --version 2>$null | Select-Object -First 1).Trim()
+        if ($verText -match '^(\d+\.\d+\.\d+)') {
+            $parsed = [Version]$Matches[1]
+            if ($parsed -gt $bestVersion) {
+                $bestVersion = $parsed
+                $dotnetPath = $cand
+            }
+        }
+    } catch { }
 }
 
-Write-Host "[*] Using .NET toolchain: $dotnetPath" -ForegroundColor Cyan
+Write-Host "[*] Using .NET toolchain: $dotnetPath (SDK $bestVersion)" -ForegroundColor Cyan
 
 # 4. Clean and Publish Single-File Release
 Write-Host "[*] Publishing single-file release executable (win-x64)..." -ForegroundColor Cyan

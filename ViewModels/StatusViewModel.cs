@@ -270,7 +270,7 @@ namespace WireFox.ViewModels
             set => SetProperty(ref _canFullTunnelAction, value);
         }
 
-        private string _fullTunnelToolTip = "Restart active WireGuard tunnel connection";
+        private string _fullTunnelToolTip = "Restart active VPN tunnel connection";
         public string FullTunnelToolTip
         {
             get => _fullTunnelToolTip;
@@ -496,7 +496,7 @@ namespace WireFox.ViewModels
                 PauseButtonSymbol = SymbolRegular.Play24;
                 PauseButtonAppearance = ControlAppearance.Primary;
                 CanPauseAction = true;
-                PauseButtonToolTip = "Resume full WireGuard protection immediately";
+                PauseButtonToolTip = "Resume full VPN protection immediately";
             }
             else if (status == TunnelStatus.CaptivePortal)
             {
@@ -570,7 +570,7 @@ namespace WireFox.ViewModels
                 FullTunnelButtonSymbol = SymbolRegular.ArrowSync24;
                 FullTunnelButtonAppearance = ControlAppearance.Secondary;
                 CanFullTunnelAction = true;
-                FullTunnelToolTip = "Restart active WireGuard tunnel connection and renegotiate keys";
+                FullTunnelToolTip = "Restart active VPN tunnel connection and renegotiate keys";
             }
             else if (status == TunnelStatus.Paused)
             {

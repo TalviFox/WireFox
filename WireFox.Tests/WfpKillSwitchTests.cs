@@ -79,6 +79,17 @@ namespace WireFox.Tests
             Assert.Equal(0x101u, WfpKillSwitchService.FWP_DATA_V6_ADDR_MASK);
         }
 
+        [Theory]
+        [InlineData(AddressFamily.InterNetwork, WfpKillSwitchService.IPPROTO_ICMP)]
+        [InlineData(AddressFamily.InterNetworkV6, WfpKillSwitchService.IPPROTO_ICMPV6)]
+        public void GetGatewayPermitProtocol_RestrictsGatewayCarveoutToIcmp(AddressFamily family, byte expectedProtocol)
+        {
+            byte proto = WfpKillSwitchService.GetGatewayPermitProtocol(family);
+            Assert.Equal(expectedProtocol, proto);
+            Assert.NotEqual(WfpKillSwitchService.IPPROTO_UDP, proto);
+            Assert.NotEqual(WfpKillSwitchService.IPPROTO_TCP, proto);
+        }
+
         [Fact]
         public void LiveKernelWfp_ScopedLoopbackBlockPermitAndDynamicAutoCleanup()
         {

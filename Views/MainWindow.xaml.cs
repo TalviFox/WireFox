@@ -28,6 +28,7 @@ namespace WireFox.Views
         private ToolStripMenuItem? _pauseTrayMenuItem;
         private ToolStripMenuItem? _splitTunnelTrayMenuItem;
         private ToolStripMenuItem? _fullTunnelTrayMenuItem;
+        private ToolStripMenuItem? _restartWithTunnelTrayMenuItem;
         private AboutWindow? _aboutWindow;
 
         public MainWindow()
@@ -58,7 +59,7 @@ namespace WireFox.Views
             // Setup tray icon
             _trayIcon = new NotifyIcon
             {
-                Text = "WireFox - WireGuard Roaming",
+                Text = "WireFox - VPN Roaming",
                 Icon = _defaultIcon,
                 Visible = true
             };
@@ -76,8 +77,10 @@ namespace WireFox.Views
 
             var restartMenu = new ToolStripMenuItem("Restart");
             restartMenu.DropDownItems.Add("Restart WireFox", null, (s, e) => _ = RestartApplicationAsync(restartWireGuard: false));
-            restartMenu.DropDownItems.Add("Restart WireFox + WireGuard", null, (s, e) => _ = RestartApplicationAsync(restartWireGuard: true));
+            _restartWithTunnelTrayMenuItem = new ToolStripMenuItem("Restart WireFox + WireGuard", null, (s, e) => _ = RestartApplicationAsync(restartWireGuard: true));
+            restartMenu.DropDownItems.Add(_restartWithTunnelTrayMenuItem);
             contextMenu.Items.Add(restartMenu);
+            UpdateRestartMenuLabel();
 
             var aboutMenu = new ToolStripMenuItem("About");
             aboutMenu.DropDownItems.Add("About WireFox", null, (s, e) => ShowAboutWindow());
@@ -86,6 +89,7 @@ namespace WireFox.Views
 
             contextMenu.Items.Add("Exit", null, (s, e) => ExitApplication());
 
+            contextMenu.Opening += (s, e) => UpdateRestartMenuLabel();
             contextMenu.Opened += (s, e) => EnsureMenuAboveTaskbar(contextMenu, clampToWorkingArea: true);
             restartMenu.DropDown.Opened += (s, e) => EnsureMenuAboveTaskbar(restartMenu.DropDown, clampToWorkingArea: false);
             aboutMenu.DropDown.Opened += (s, e) => EnsureMenuAboveTaskbar(aboutMenu.DropDown, clampToWorkingArea: false);
@@ -300,11 +304,28 @@ namespace WireFox.Views
                         _fullTunnelTrayMenuItem.Enabled = false;
                     }
                 }
+
+                UpdateRestartMenuLabel();
             }
             catch (Exception ex)
             {
                 LoggingService.Instance.Debug("MainWindow", $"Failed to update tray visuals: {ex.Message}");
             }
+        }
+
+        private void UpdateRestartMenuLabel()
+        {
+            if (_restartWithTunnelTrayMenuItem == null) return;
+
+            try
+            {
+                var config = ConfigManager.Instance.Config;
+                string effInterface = !string.IsNullOrEmpty(config.WireGuardInterface) ? config.WireGuardInterface : "wg0";
+                var backend = WireGuardCliService.Instance.ResolveBackend(effInterface);
+                string engineName = backend == TunnelBackend.AmneziaWG ? "AmneziaWG" : "WireGuard";
+                _restartWithTunnelTrayMenuItem.Text = $"Restart WireFox + {engineName}";
+            }
+            catch { }
         }
 
         private async Task OnTrayPauseToggleClicked()
